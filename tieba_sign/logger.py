@@ -11,10 +11,13 @@ _LEVELS = {"DEBUG": 10, "INFO": 20, "WARN": 30, "ERROR": 40}
 _RE_SECRET = re.compile(
     r"\b(BDUSS_BFESS|BDUSS|STOKEN|BAIDUID_BFESS|BAIDUID|PTOKEN|Authorization)\s*=\s*([^\s;,&\"']+)",
     re.I)
+# tbs 是会话令牌，但日志里也用它打印"有/无"；只脱敏看起来像真令牌的长串。
+_RE_TBS = re.compile(r"\b(tbs)\s*=\s*([A-Za-z0-9+/=_-]{16,})", re.I)
 
 
 def redact(s):
-    return _RE_SECRET.sub(lambda m: "%s=***" % m.group(1), str(s))
+    out = _RE_SECRET.sub(lambda m: "%s=***" % m.group(1), str(s))
+    return _RE_TBS.sub(lambda m: "%s=***" % m.group(1), out)
 
 
 class Logger:

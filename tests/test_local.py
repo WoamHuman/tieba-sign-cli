@@ -5,6 +5,7 @@
 失败中止、state 落盘、通知、退出码。运行：python3 -m unittest discover -s tests -v
 """
 
+import hashlib
 import http.server
 import json
 import os
@@ -19,7 +20,7 @@ sys.path.insert(0, ROOT)
 
 from tieba_sign.cookies import CookieError, parse_cookie, validate_account  # noqa: E402
 from tieba_sign.logger import redact  # noqa: E402
-from tieba_sign.signer import Signer, State, today_str  # noqa: E402
+from tieba_sign.signer import Signer, State, today_str, _num  # noqa: E402
 import tieba_sign.signer as sg  # noqa: E402
 from tieba_sign import proto  # noqa: E402
 import sign  # noqa: E402  (CLI 入口，测 --check)
@@ -102,6 +103,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             html = {"ok": LIST_HTML, "onepage": LIST_ONE_PAGE,
                     "nohref": LIST_NO_HREF, "login": LOGIN_HTML}.get(m, LIST_HTML)
             self._send(html)
+        elif self.path.startswith("/trunc"):
+            # 声明 500 字节、只写 20 字节后断开：模拟出口按量截断
+            body = b'{"no":0,"error":"success","data":{"tbs":"T"}}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "500")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body[:20])
+            self.wfile.flush()
+            self.close_connection = True
         elif self.path.startswith("/dc/common/tbs"):
             if _state["tbs_login"] == 0:
                 self._send('{"tbs":"","is_login":0}', "application/json")
@@ -150,6 +162,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _client_sign(self, body):
         """客户端接口：先复算签名，不匹配就报错（模拟服务端校验）。"""
+        if _state.get("mode") == "http500":
+            self._send("server error", "text/plain", 500)
+            return
         if _state.get("transient_left", 0) > 0:
             _state["transient_left"] -= 1
             self._send('{"errno":300004,"errmsg":"加载数据失败"}',
@@ -187,6 +202,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif m == "empty_body":
             # 实测反原神吧：HTTP 200 + 空 body，但该吧确实签上了
             self._send("", "application/json")
+        elif m == "http500":
+            self._send("server error", "text/plain", 500)
         elif m == "tbs320022":
             self._send('{"errno":320022,"errmsg":"tbs is invalid"}',
                        "application/json")
@@ -209,6 +226,16 @@ class NullLog:
     def info(self, *a): pass
     def warn(self, *a): pass
     def error(self, *a): pass
+
+
+class RecLog(NullLog):
+    """记录 warn，用于断言"只警告一次、没有重试"。"""
+
+    def __init__(self):
+        self.warns = []
+
+    def warn(self, fmt, *a):
+        self.warns.append(fmt % a if a else fmt)
 
 
 def make_cfg(**pace):
@@ -1028,8 +1055,6 @@ class TestCheckCli(unittest.TestCase):
     def test_rejects_unknown_protocol(self):
         self.assertEqual(self._run_check("nonsense"), 2)
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
 
 
 class TestClientFidE2E(unittest.TestCase):
@@ -1111,6 +1136,158 @@ class TestClientFidE2E(unittest.TestCase):
         # 初始一次 + 刷新（GET 不进 posts，这里用签到次数兜底）
         self.assertGreaterEqual(len(_state["posts"]), 3)
         self.assertEqual(r["fail"], 2)
+
+
+
+class TestTruncation(unittest.TestCase):
+    """出口按量截断：partial 要留下、不能原样重试（H1/M4）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.base = "http://127.0.0.1:%d" % cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def test_partial_kept_and_not_retried(self):
+        from tieba_sign.http_client import Client
+        log = RecLog()
+        c = Client(timeout=3, logger=log)
+        status, _url, text = c.get(self.base + "/trunc", {}, retries=2)
+        self.assertEqual(status, 200)
+        self.assertIn('"no":0', text, "partial 应该留下来而不是整个丢弃")
+        self.assertEqual(len(log.warns), 1, "确定性截断不该原样重试")
+        self.assertIn("截断", log.warns[0])
+
+
+class TestLikeSource(unittest.TestCase):
+    """list_source=like：第三条列表路径，小分页绕开截断（H1）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.base = "http://127.0.0.1:%d" % cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.orig = (sg.LIST_URL, sg.APP_SIGN_URL, sg.APP_TBS_URL, proto.APP_BASE)
+        sg.APP_SIGN_URL = cls.base + "/c/c/forum/sign"
+        sg.APP_TBS_URL = cls.base + "/dc/common/tbs"
+        proto.APP_BASE = cls.base
+
+    @classmethod
+    def tearDownClass(cls):
+        (sg.LIST_URL, sg.APP_SIGN_URL, sg.APP_TBS_URL, proto.APP_BASE) = cls.orig
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def setUp(self):
+        _state.update(mode="ok", posts=[], bad_sign=0, tbs_bad_left=0, tbs_login=1,
+                      transient_left=0, fid_off=False,
+                      fid_forums={"测试吧A": "111", "测试吧B": "222"})
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_path = os.path.join(self.tmp.name, "state.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_signs_via_like_list(self):
+        cfg = make_cfg()
+        cfg["protocol"] = "client_fid"
+        cfg["list_source"] = "like"
+        cfg["like_page_size"] = 20
+        s = Signer(cfg, NullLog(), state_path=self.state_path)
+        r = s.run_account("u1", {"BDUSS": "x", "STOKEN": "y"})
+        self.assertEqual(r["ok"], 2)
+        self.assertEqual(_state["bad_sign"], 0)
+        like_posts = [b for p, b in _state["posts"] if p.startswith("/c/f/forum/like")]
+        self.assertTrue(like_posts)
+        self.assertIn("page_size=20", like_posts[0])
+
+    def test_like_list_failure_is_list_failed(self):
+        _state["fid_off"] = True
+        cfg = make_cfg()
+        cfg["protocol"] = "client_fid"
+        cfg["list_source"] = "like"
+        s = Signer(cfg, NullLog(), state_path=self.state_path)
+        r = s.run_account("u1", {"BDUSS": "x", "STOKEN": "y"})
+        self.assertEqual(r["error"], "empty_list")
+
+
+class TestParseLikeShapes(unittest.TestCase):
+    """论坛列表三种真实形状 + has_more 三种写法（M6）。"""
+
+    def test_flat_list(self):
+        items, more, why = proto.parse_like_page(
+            {"no": 0, "forum_list": [{"name": "平铺吧", "id": 42}], "has_more": ""})
+        self.assertEqual(items, [("平铺吧", "42")])
+        self.assertFalse(more)
+
+    def test_has_more_bool(self):
+        _items, more, _why = proto.parse_like_page(
+            {"forum_list": [{"name": "a", "id": 1}], "has_more": True})
+        self.assertTrue(more, "has_more 为布尔 True 时不能停在第 1 页")
+
+    def test_has_more_int(self):
+        _items, more, _why = proto.parse_like_page(
+            {"forum_list": [{"name": "a", "id": 1}], "has_more": 1})
+        self.assertTrue(more)
+
+    def test_build_like_form_page_size(self):
+        form = proto.build_like_form(2, 20)
+        self.assertEqual(form["page_size"], "20")
+        expect = hashlib.md5(
+            ("_client_version=%s" % proto.LIKE_CLIENT_VERSION
+             + "page_no=2" + "page_size=20" + proto.SALT).encode("utf-8")
+        ).hexdigest().upper()
+        self.assertEqual(form["sign"], expect)
+
+
+class TestPostClientNetworkError(unittest.TestCase):
+    """签到 POST 网络层失败要判 uncertain，不能白占中止配额（M1）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.base = "http://127.0.0.1:%d" % cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.orig = sg.APP_SIGN_URL
+        sg.APP_SIGN_URL = cls.base + "/c/c/forum/sign"
+
+    @classmethod
+    def tearDownClass(cls):
+        sg.APP_SIGN_URL = cls.orig
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def test_http_error_becomes_uncertain(self):
+        _state.update(mode="http500", posts=[], bad_sign=0)
+        cfg = make_cfg()
+        cfg["protocol"] = "client"
+        cfg["pace"]["retry"] = 0
+        s = Signer(cfg, NullLog(), state_path=None)
+        r = s._post_client({"BDUSS": "x"}, "测试吧", {"kw": "测试吧", "tbs": "t"})
+        self.assertEqual(r.kind, "uncertain")
+
+
+class TestNumericConfig(unittest.TestCase):
+    """timeout / retry_transient 写成非数字不能把进程打崩（M5）。"""
+
+    def test_bad_timeout_does_not_raise(self):
+        cfg = make_cfg()
+        cfg["timeout"] = "abc"
+        cfg["protocol"] = "client"
+        s = Signer(cfg, NullLog(), state_path=None)
+        self.assertGreaterEqual(s.client.timeout, 1.0)
+
+    def test_retry_transient_clamped(self):
+        cfg = make_cfg()
+        cfg["retry_transient"] = "abc"
+        cfg["protocol"] = "client"
+        s = Signer(cfg, NullLog(), state_path=None)
+        self.assertEqual(int(_num(s.cfg.get("retry_transient", 2), 2, 0, 5)), 2)
 
 
 if __name__ == "__main__":

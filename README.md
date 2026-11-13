@@ -60,6 +60,7 @@ sudo systemctl enable --now tieba-sign.timer
 | `retry_transient` | `2` | 服务端瞬时错误（`300004`）的退避重试次数 |
 | `max_fail_abort` | `3` | 连续失败多少个吧就中止该账号，防风控放大；`0` 关闭 |
 | `utc_offset_hours` | `8` | 服务器不是东八区时用来对"今天" |
+| `list_source` | `mo` | `mo`/`web`，或 `like`（客户端接口，配 `like_page_size` 调小单页） |
 
 `pace` 段控制所有间隔，都有默认值，一般不用动。
 
@@ -68,6 +69,8 @@ sudo systemctl enable --now tieba-sign.timer
 **tbs 有两套，不通用。** 列表接口 `/mo/q/newmoindex` 返回的 tbs 不能用来签到，会得到 `errno=320022`；签到必须用 `/dc/common/tbs`（或登录接口）拿的那一套。本项目按场景分开取。
 
 **`error_code=0` 不等于签到成功。** 要看 `user_info.sign_bonus_point` 有没有经验；经验为 0 可能是限流。另外 `340011`（签得太快）和 `160002` 都是"已经签上了"，`300004`（加载数据失败）是服务端瞬时错误，重试通常能过。
+
+如果出口会让大响应中途截断（某些云机/代理），把 `list_source` 设成 `like`、`like_page_size` 调到 10–20：单页响应小到能完整回来。代码遇到截断会记一次诊断并跳过重试，不再对同一处断点连打三次。
 
 协议细节见 [`docs/PROTOCOL.md`](docs/PROTOCOL.md)。
 

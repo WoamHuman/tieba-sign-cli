@@ -122,12 +122,16 @@ def build_login_form(bduss):
     return form
 
 
-def build_like_form(page_no):
-    """关注吧列表表单。"""
+def build_like_form(page_no, page_size=100):
+    """关注吧列表表单。
+
+    page_size 可调小：某些出口（云机/代理）会把大响应从中途截断，
+    小分页能让单次响应落在阈值以下。签名按实际发送的参数算，改大小不影响。
+    """
     params = [
         ("_client_version", LIKE_CLIENT_VERSION),
         ("page_no", str(page_no)),
-        ("page_size", "100"),
+        ("page_size", str(int(page_size))),
     ]
     raw = "".join("%s=%s" % (k, v) for k, v in params)
     form = dict(params)
@@ -163,12 +167,15 @@ def parse_like_page(resp):
             fl = json.loads(fl)
         except ValueError:
             return [], False, "forum_list 不是合法 JSON"
-    if isinstance(fl, list) and not fl:
-        return [], str(msg.get("has_more") or "") == "1", ""
-    if not isinstance(fl, dict):
+    # 三种形状都见过：{"分类名": [...]}、平铺 [...]、空 []
+    if isinstance(fl, list):
+        groups = [fl]
+    elif isinstance(fl, dict):
+        groups = list(fl.values())
+    else:
         return [], False, "响应无 forum_list"
     out = []
-    for group in fl.values():
+    for group in groups:
         items = group
         if isinstance(items, str):
             try:
@@ -184,7 +191,8 @@ def parse_like_page(resp):
             fid = it.get("id")
             if name and fid not in (None, ""):
                 out.append((name, str(fid)))
-    has_more = str(msg.get("has_more") or "") == "1"
+    # has_more 有 "1"/1/True 三种写法，str(True) != "1"，按值判断
+    has_more = msg.get("has_more") in (1, True, "1", "true", "True")
     return out, has_more, ""
 
 

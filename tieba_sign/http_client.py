@@ -5,7 +5,7 @@
 """
 
 import gzip
-import io
+import http.client as httpclient
 import json
 import ssl
 import time
@@ -44,20 +44,35 @@ class Client:
             req = urllib.request.Request(url, data=body, headers=headers, method=method)
             try:
                 with self.opener.open(req, timeout=self.timeout) as r:
-                    raw = r.read(self.MAX_BODY)
-                    enc = r.headers.get("Content-Encoding", "")
-                    if "gzip" in enc:
-                        raw = gzip.decompress(raw)
-                    elif "deflate" in enc:
-                        try:
-                            raw = zlib.decompress(raw)
-                        except zlib.error:
-                            raw = zlib.decompress(raw, -zlib.MAX_WBITS)
+                    hdrs = r.headers
+                    try:
+                        # 不带长度读：http.client 才会按 Content-Length 校验完整性，
+                        # 提前断开时抛 IncompleteRead 并带上 partial。
+                        raw = r.read()
+                    except httpclient.IncompleteRead as e:
+                        # 响应体中途被掐断（云机出口按量截断、或服务端限流）。
+                        # 这是确定性失败，原样重发只会在同一字节处再断一次，
+                        # 白白耗掉重试预算，所以记一次诊断就收手。
+                        partial = e.partial or b""
+                        if self.logger:
+                            self.logger.warn(
+                                "响应体被截断：已读 %d 字节 "
+                                "(Content-Length=%s, Transfer-Encoding=%s, "
+                                "Content-Encoding=%s)，跳过重试",
+                                len(partial), hdrs.get("Content-Length"),
+                                hdrs.get("Transfer-Encoding"),
+                                hdrs.get("Content-Encoding"))
+                        if not partial:
+                            raise
+                        raw = partial
+                    if len(raw) > self.MAX_BODY:
+                        raise ValueError("响应体超过 %d 字节" % self.MAX_BODY)
                     charset = "utf-8"
-                    ct = r.headers.get("Content-Type", "")
+                    ct = hdrs.get("Content-Type", "")
                     if "charset=" in ct:
                         charset = ct.split("charset=", 1)[1].split(";")[0].strip()
-                    text = self._decode(raw, charset)
+                    text = self._decode(self._decompress(
+                        raw, hdrs.get("Content-Encoding", "")), charset)
                     return r.status, r.geturl(), text
             except urllib.error.HTTPError as e:
                 raw = e.read()
@@ -74,6 +89,21 @@ class Client:
                                      (type(last).__name__, delay, attempt + 1, retries, str(last)[:100]))
                 time.sleep(delay)
         raise last
+
+    @staticmethod
+    def _decompress(raw, enc):
+        """解压；截断的压缩流解不开时退回原始字节（上层会判 JSON 失败）。"""
+        try:
+            if "gzip" in enc:
+                return gzip.decompress(raw)
+            if "deflate" in enc:
+                try:
+                    return zlib.decompress(raw)
+                except zlib.error:
+                    return zlib.decompress(raw, -zlib.MAX_WBITS)
+        except Exception:
+            return raw
+        return raw
 
     @staticmethod
     def _decode(raw, charset):

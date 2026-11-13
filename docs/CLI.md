@@ -36,6 +36,7 @@ python3 sign.py               # 正式运行
 |---|---|---|
 | `accounts[]` | — | `{name, enabled, cookie}`，多账号按顺序串行；`name` 必须唯一（state 按它分组） |
 | `protocol` | `client` | `client`=客户端 `/c/c/forum/sign`（BDUSS 在表单 + 签名）；`client_fid`=官方 9.0 口径（BDUSS 走 Cookie 头，表单 `kw/fid/tbs`，fid 由 `/c/f/forum/like` 拉取）；`web`=`/sign/add`（无签名，备用） |
+| `list_source` | `auto` | `auto`/`mobile` 走 `/mo/q/newmoindex`；`web` 走网页翻页；`like` 走客户端 `/c/f/forum/like`（可用 `like_page_size` 调小单页，绕开出口按量截断） |
 | `client_version` | `22.5.1.0` | `client` 协议的版本号，参与签名；`client_fid` 不用它 |
 | `retry_transient` | `2` | 服务端瞬时错误（`300004 加载数据失败`）的退避重试次数；`0` 关闭 |
 | `utc_offset_hours` | `8` | state 的「今天」按此偏移算。服务器跑 UTC 时保持 8，否则北京时间 00:00–08:00 会把新一天误判成已签 |
@@ -99,7 +100,7 @@ journalctl -u tieba-sign.service -f
 - **回退路径**：移动端不可用时自动降级 `GET /f/like/mylike[?&pn=N]` 翻页 + `html.parser` 严格解析（只认 `<a href*="kw=" title=...>`），整页解析不到再宽松解析，顺带取 `<span tbs=...>`。
 - **tbs 兜底**：列表缺 tbs 时请求 `GET /dc/common/tbs` 取共享 tbs（只取一次，账号内复用）。
 - **凭证失效**：列表返回 `not logined!` / 跳 `passport` / 签到返回 `user have no real name` → 立即中止该账号，不发后续请求。
-- **风控信号**：`1102 / 2150040`（过快、验证码）计为失败并触发退避，不做立即重试。
+- **风控信号**：`1102`（过快）按已签处理；`2150040`（要验证码）计为失败但立即放弃该吧，不重试。
 - **接口**：默认 `POST /c/c/forum/sign`（表单 `BDUSS/_client_type/_client_version/kw/tbs` + `sign` 签名，host `c.tieba.baidu.com`），成功响应顶层带 `user_info.sign_bonus_point`，报告里累加为「+N 经验」。`client_fid` 协议改用官方 9.0 口径：`kw/fid/tbs` 三参数签名、BDUSS 走 Cookie 头、tbs 可由 `/c/s/login` 的 `anti.tbs` 取（详见 `../PROTOCOL-FROM-DEX.md`）。备用 `POST /sign/add`（表单 `ie/kw/tbs`，无签名）。
 - **错误码语义**：`160002/340010/340011/3/1101/1102` → 今日已签；`340006/340008/160004` → 封禁/黑名单/硬失败（该吧放弃）；`1990055` → 未实名；`error_code=1` + `info.needlogin` → 未登录，立即中止账号。
 - **未判定（uncertain）**：`error_code=0` 且不带 `user_info`（已签的主流变体之一）、HTTP 200 但响应体为空、非 JSON——既不能证明签上也不能证明失败。处理：隔 2–4 秒重放一次拿到明确码；仍不明则轮末拉一次移动端列表核验 `is_sign`，已签的改判并写入 state。**不计入 `max_fail_abort`，不会再因误判打停整轮。**
@@ -116,7 +117,7 @@ journalctl -u tieba-sign.service -f
 python3 -m unittest discover -s tests -v
 ```
 
-61 项本地测试，起内网 mock server，不联网、不用真实 Cookie。覆盖凭证解析、脱敏、每日幂等与状态损坏、单页列表、严格/宽松解析、登录页识别、串行签到、失败中止、客户端签名（mock 端逐请求复算）、经验统计、tbs 刷新、未登录与 tbs 失效的区分、已签三变体（160002/340011/0 无 user_info）、空响应体、未判定重放与轮末列表核验、参数收敛、日志轮转、CLI 校验。
+92 项本地测试，起内网 mock server，不联网、不用真实 Cookie。覆盖凭证解析、脱敏、每日幂等与状态损坏、单页列表、严格/宽松解析、登录页识别、串行签到、失败中止、客户端签名（mock 端逐请求复算）、经验统计、tbs 刷新、未登录与 tbs 失效的区分、已签三变体（160002/340011/0 无 user_info）、空响应体、未判定重放与轮末列表核验、参数收敛、日志轮转、CLI 校验。
 
 审计报告见同目录上一级的 `AUDIT-CODE.md`（30 项已修 + 10 项明确不修的残余风险）。
 

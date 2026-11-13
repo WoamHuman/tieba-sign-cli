@@ -208,6 +208,10 @@ class State:
                 os.makedirs(d, exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.data, f, ensure_ascii=False, indent=2)
+            try:
+                os.chmod(tmp, 0o600)   # 默认 umask 下 tmp 会短暂 644
+            except OSError:
+                pass
             os.replace(tmp, self.path)
             os.chmod(self.path, 0o600)
         except OSError as e:
@@ -236,7 +240,8 @@ class Signer:
         if self.state.load_error and log:
             log.warn("%s（当天可能重复签到，请检查 %s）",
                      self.state.load_error, state_path or "state 文件")
-        self.client = Client(timeout=float(cfg.get("timeout", 15)), logger=log)
+        self.client = Client(timeout=_num(cfg.get("timeout", 15), 15.0, 1.0, 120.0),
+                             logger=log)
         self.notify = cfg.get("notify") or {}
         self.stats = {"ok": 0, "already": 0, "skip": 0, "fail": 0,
                       "abort": 0, "uncertain": 0, "exp": 0}
@@ -254,6 +259,9 @@ class Signer:
         返回 (forums, source)。forums 元素为 (吧名, tbs, 是否已签)。
         移动端不可用时自动回退 Web 页面翻页，行为与旧版一致。
         """
+        src = self.cfg.get("list_source", "auto")
+        if src == "like":
+            return self._fetch_like(cookie), "like"
         if self.cfg.get("list_source", "auto") in ("auto", "mobile"):
             try:
                 r = self._fetch_mobile(cookie)
@@ -266,6 +274,40 @@ class Signer:
             if self.cfg.get("list_source") == "mobile":
                 return [], "mobile"   # 空列表由上层报 empty_list（比 list_failed 更准确）
         return self._fetch_web(cookie), "web"
+
+    def _fetch_like(self, cookie):
+        """客户端关注吧接口 /c/f/forum/like。
+
+        作为第三条列表路径：单页大小可调，某些出口会把 >3KB 的响应从
+        中途截断（移动端一次返回全部关注吧，动辄十几 KB），这里用小分页
+        就能落回阈值以下。代价是拿不到 is_sign，已签的吧靠服务端返回码判断。
+        """
+        page_size = int(_num(self.cfg.get("like_page_size", 20), 20, 5, 100))
+        max_pages = int(_num(self.cfg.get("like_max_pages", 100), 100, 1, 500))
+        url = proto.APP_BASE + proto.LIKE_PATH
+        out, seen = [], set()
+        page = 1
+        while page <= max_pages:
+            form = proto.build_like_form(page, page_size)
+            _, _, text = self.client.post(url, form_headers(cookie), form, retries=0)
+            try:
+                items, more, why = proto.parse_like_page(parse_json(text))
+            except Exception as e:
+                self.log.warn("like 列表第 %d 页解析失败: %s", page, str(e)[:80])
+                break
+            if why:
+                self.log.warn("like 列表第 %d 页异常: %s", page, why)
+            for name, fid in items:
+                self._fid_map[name] = fid
+                if name not in seen:
+                    seen.add(name)
+                    out.append((name, "", False))
+            if not more or not items:
+                break
+            page += 1
+        self.log.info("like 列表取到 %d 个吧（page_size=%d，共 %d 页）",
+                      len(out), page_size, page)
+        return out
 
     def _fetch_mobile(self, cookie):
         h = headers(cookie, {
@@ -488,8 +530,12 @@ class Signer:
             _, _, text = self.client.post(
                 APP_SIGN_URL, form_headers(cookie), form, retries=0)
         except Exception as e:
-            self.log.warn("%s吧 客户端请求失败: %s", name, str(e)[:120])
-            return None
+            # 请求可能已经被服务端处理，只是响应没回来（截断/断连）。
+            # 判 fail 会白占中止配额且不进核验名单；判 uncertain 才能
+            # 走「重放一次 + 轮末列表核验」把它弄清楚。
+            self.log.warn("%s吧 客户端请求异常，按未判定处理: %s", name,
+                          str(e)[:120])
+            return proto.Result("uncertain", 0, "", "请求异常: " + str(e)[:80])
         if not text or not text.strip():
             # 实测反原神吧：HTTP 200 + 空 body，但该吧 exp 1→7、等级 1→2 确实签上了。
             # 空 body 只说明服务端没回包，不能判失败。
@@ -525,7 +571,7 @@ class Signer:
         # 与 uncertain 的重放不同——这类响应明确是失败，重试是唯一解，
         # 且不该计入 max_fail_abort 的失败配额。
         tries = 0
-        max_tries = max(0, int(self.cfg.get("retry_transient", 2) or 0))
+        max_tries = int(_num(self.cfg.get("retry_transient", 2), 2, 0, 5))
         while r.kind == "retry" and tries < max_tries and not self.dry_run:
             tries += 1
             self.pace._sleep(self.pace.fail_min, self.pace.fail_max,
@@ -587,8 +633,12 @@ class Signer:
         try:
             d = parse_json(text)
         except Exception:
-            self.log.warn("%s吧 返回非 JSON: %s", name, text[:100])
-            return self._fail()
+            # 响应损坏（截断/错误页）不等于签到失败：计失败但不占中止配额，
+            # 免得一次网络问题把整轮打停（web 路径没有轮末核验可用）
+            self.log.warn("%s吧 返回非 JSON（按软失败处理，不计中止）: %s",
+                          name, text[:100])
+            self._last_fail = ("", "非 JSON 响应")
+            return "soft"
         if not isinstance(d, dict):
             return self._fail()
         err = d.get("error")
@@ -710,6 +760,13 @@ class Signer:
                 # 轮末统一拉一次列表核验 is_sign，避免一次误判打停整轮
                 uncertain.append(forum)
                 self.stats["uncertain"] += 1
+            elif r == "soft":
+                # 响应损坏：计失败（结果不可信），但不推进中止计数
+                self.stats["fail"] += 1
+                acc_fail += 1
+                _code, _msg = self._last_fail
+                self.failures.append({"account": name, "forum": forum,
+                                      "code": _code, "msg": _msg[:120]})
             else:
                 self.stats["fail"] += 1
                 acc_fail += 1
