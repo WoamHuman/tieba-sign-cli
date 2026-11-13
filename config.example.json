@@ -1,0 +1,56 @@
+{
+  "_说明": "复制为 config.json 后填写。Cookie 从浏览器登录 tieba.baidu.com 后 F12→Network→复制整条 Cookie（必须含 BDUSS，STOKEN 可选）。chmod 600 config.json",
+  "protocol": "client",
+  "_protocol说明": "client=客户端 /c/c/forum/sign（BDUSS 在表单，tiebaclient!!! 签名）；client_fid=官方 9.0 口径（BDUSS 走 Cookie 头，表单只有 kw/fid/tbs，fid 由 /c/f/forum/like 拉取）；web=网页 /sign/add（无签名，备用）",
+  "client_version": "22.5.1.0",
+  "retry_transient": 2,
+  "_retry_transient说明": "服务端瞬时错误（300004 加载数据失败等）的退避重试次数；0=关闭。这类错误重试基本能过，不计入 max_fail_abort 配额。",
+  "utc_offset_hours": 8,
+  "_时区说明": "state 的『今天』按此偏移计算。服务器跑 UTC 时保持 8，否则北京时间 00:00–08:00 之间会把新一天误判成已签。",
+  "accounts": [
+    {
+      "name": "主号",
+      "enabled": true,
+      "cookie": "BDUSS=在这里粘贴; STOKEN=在这里粘贴; BAIDUID=可省略"
+    },
+    {
+      "name": "小号",
+      "enabled": true,
+      "cookie": "BDUSS=xxxx; STOKEN=yyyy"
+    }
+  ],
+  "pace": {
+    "_说明": "所有间隔为秒的随机均匀抖动。默认值偏保守，宁慢勿快。",
+    "sign_delay_min": 3.0,
+    "sign_delay_max": 8.0,
+    "page_delay_min": 2.0,
+    "page_delay_max": 4.0,
+    "account_gap_min": 20.0,
+    "account_gap_max": 45.0,
+    "max_fail_abort": 3,
+    "retry": 2,
+    "fail_backoff_min": 5.0,
+    "fail_backoff_max": 12.0,
+    "batch_rest_every": 10,
+    "batch_rest_min": 8.0,
+    "batch_rest_max": 20.0
+  },
+  "list_source": "auto",
+  "timeout": 15,
+  "log_level": "INFO",
+  "log_file": "run.log",
+  "state_file": "state.json",
+  "notify": {
+    "_说明": "任意接受 JSON POST 的 webhook（Server酱 / 钉钉 / 飞书 / 企业微信 / 自建）。留空则不通知。字段名做了多平台兼容。",
+    "enabled": true,
+    "title": "贴吧签到报告",
+    "webhook": ""
+  },
+  "panel": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 8848,
+    "password": ""
+  },
+  "_panel说明": "可选 Web 面板。password 留空则首次启动生成随机密码并写回本文件；也可用环境变量 TIEBA_PANEL_PASSWORD。默认只监听 127.0.0.1。"
+}

@@ -1,0 +1,6 @@
+# 每天 08:10 后随机延后 0–299 秒，避免固定时刻请求。
+# 用 awk 取随机数而不是 $RANDOM：cron 的 /bin/sh(dash) 不支持 $RANDOM，
+# 直接用会得到空值并让算术展开报错。
+# 输出交给 sign.py 自己的 run.log（已按大小轮转），cron 侧丢弃，
+# 否则 cron.log 会无限增长，有 MTA 的机器还会每天发邮件。
+10 8 * * * sleep $(awk 'BEGIN{srand();print int(rand()*300)}'); cd /opt/tieba-sign-server && /usr/bin/python3 sign.py >/dev/null 2>&1

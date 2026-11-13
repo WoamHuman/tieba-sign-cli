@@ -1,0 +1,18 @@
+[Unit]
+Description=Tieba sign panel (optional web ui)
+After=network.target
+
+[Service]
+Type=simple
+User=nobody
+WorkingDirectory=/opt/tieba-sign
+ExecStart=/usr/bin/python3 /opt/tieba-sign/panel.py --config /opt/tieba-sign/config.json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/tieba-sign
+
+[Install]
+WantedBy=multi-user.target

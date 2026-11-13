@@ -1,0 +1,14 @@
+[Unit]
+Description=每天运行一次贴吧签到
+
+[Timer]
+# 默认按系统本地时区解释。若服务器是 UTC，08:00 会变成北京时间 16:00：
+#   systemd >= 250 可写 "*-*-* 08:00:00 Asia/Shanghai"
+#   或先 timedatectl set-timezone Asia/Shanghai
+OnCalendar=*-*-* 08:00:00
+RandomizedDelaySec=900
+Persistent=true
+Unit=tieba-sign.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,28 @@
+[Unit]
+Description=贴吧签到（单线程低速抖动，客户端接口）
+Documentation=file:///opt/tieba-sign-server/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# 要么把 User 改成部署用户，要么 chown -R nobody:nobody /opt/tieba-sign-server
+# （config.json 是 600，属主必须与这里的 User 一致，否则读不到凭证）
+User=nobody
+WorkingDirectory=/opt/tieba-sign-server
+Environment=TIEBA_CONFIG=/opt/tieba-sign-server/config.json
+ExecStart=/usr/bin/python3 /opt/tieba-sign-server/sign.py
+TimeoutStartSec=3600
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+# 必须整目录可写：state.json 用 .tmp + rename 原子写，
+# 锁文件是 state.json.lock，日志轮转会产生 run.log.1/.2/.3。
+# 只放行单个文件会让这些操作全部 EPERM。
+ReadWritePaths=/opt/tieba-sign-server
+
+[Install]
+WantedBy=multi-user.target

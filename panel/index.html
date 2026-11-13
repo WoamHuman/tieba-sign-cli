@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>贴吧签到</title>
+<style>
+:root{
+  --bg:#f6f7f9; --card:#fff; --line:#e6e8eb; --text:#1f2328;
+  --muted:#6b7280; --ok:#137a3f; --bad:#b42318; --warn:#a16207;
+  --accent:#2563eb; --radius:10px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);
+  font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,
+  "Helvetica Neue","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;}
+.hidden{display:none!important}
+.wrap{max-width:880px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:17px;margin:0;font-weight:600}
+.sub{color:var(--muted);font-size:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius)}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:14px 16px;margin-bottom:14px}
+header .left{display:flex;align-items:center;gap:10px}
+button{font:inherit;border-radius:8px;border:1px solid var(--line);
+  background:#fff;color:var(--text);padding:6px 12px;cursor:pointer}
+button:hover{background:#f2f4f7}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary:hover{filter:brightness(.95)}
+button.ghost{border-color:transparent;background:transparent;color:var(--muted)}
+button.ghost:hover{background:#eef1f4;color:var(--text)}
+button:disabled{opacity:.55;cursor:default}
+.badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;
+  padding:3px 9px;border-radius:999px;background:#eef1f4;color:var(--muted)}
+.dot{width:7px;height:7px;border-radius:50%;background:#9aa1a9}
+.dot.on{background:var(--ok)}
+.dot.run{background:var(--accent);animation:pulse 1.2s infinite}
+@keyframes pulse{50%{opacity:.3}}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+.stat{padding:12px 14px}
+.stat .k{font-size:12px;color:var(--muted)}
+.stat .v{font-size:21px;font-weight:600;margin-top:2px;font-variant-numeric:tabular-nums}
+.stat .v.bad{color:var(--bad)}
+.stat .v.ok{color:var(--ok)}
+.section{margin-bottom:14px;overflow:hidden}
+.section h2{font-size:13px;font-weight:600;margin:0;padding:12px 16px;
+  border-bottom:1px solid var(--line);display:flex;justify-content:space-between;
+  align-items:center;color:var(--text)}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:9px 16px;font-size:13px;border-bottom:1px solid var(--line)}
+th{font-weight:500;color:var(--muted);font-size:12px;background:#fafbfc}
+tr:last-child td{border-bottom:none}
+td.num{font-variant-numeric:tabular-nums;text-align:right;width:74px}
+td.ops{text-align:right;width:124px;white-space:nowrap}
+td.ops button{padding:3px 8px;font-size:12px;margin-left:2px}
+.ok{color:var(--ok)} .bad{color:var(--bad)} .muted{color:var(--muted)}
+.empty{padding:26px 16px;text-align:center;color:var(--muted);font-size:13px}
+.fails li,.log li{font-size:12.5px;padding:5px 16px;border-bottom:1px solid #f0f2f4;
+  list-style:none;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.fails,.log{margin:0;padding:0;max-height:280px;overflow:auto}
+.log li{color:var(--muted);white-space:pre-wrap;word-break:break-all}
+details summary{list-style:none;cursor:pointer}
+details summary::-webkit-details-marker{display:none}
+dialog{border:1px solid var(--line);border-radius:12px;padding:0;width:min(520px,92vw)}
+dialog::backdrop{background:rgba(15,18,22,.35)}
+.dlg-head{padding:14px 16px;border-bottom:1px solid var(--line);font-weight:600}
+.dlg-body{padding:16px}
+.dlg-foot{padding:12px 16px;border-top:1px solid var(--line);
+  display:flex;justify-content:flex-end;gap:8px}
+label{display:block;font-size:12px;color:var(--muted);margin:0 0 5px}
+input[type=text],input[type=password],textarea{width:100%;font:inherit;padding:8px 10px;
+  border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--text)}
+textarea{min-height:96px;resize:vertical;font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
+.field{margin-bottom:14px}
+.hint{font-size:12px;color:var(--muted);margin-top:5px}
+.err{color:var(--bad);font-size:12.5px;margin-top:10px;min-height:18px}
+#login .wrap{max-width:360px;padding-top:16vh}
+#login h1{margin-bottom:4px}
+#login .card{padding:22px}
+#login button{width:100%;margin-top:4px;justify-content:center}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);
+  background:#1f2328;color:#fff;padding:8px 14px;border-radius:8px;font-size:13px;
+  opacity:0;transition:opacity .18s;pointer-events:none}
+.toast.show{opacity:1}
+@media(max-width:560px){
+  .stats{grid-template-columns:repeat(2,1fr)}
+  th:nth-child(5),td:nth-child(5){display:none}
+}
+</style>
+</head>
+<body>
+
+<div id="login">
+  <div class="wrap">
+    <div class="card">
+      <h1>贴吧签到</h1>
+      <div class="sub">输入面板密码</div>
+      <div class="field" style="margin-top:16px">
+        <input id="pwd" type="password" placeholder="密码" autocomplete="current-password">
+      </div>
+      <button class="primary" id="btnLogin">登录</button>
+      <div class="err" id="loginErr"></div>
+    </div>
+  </div>
+</div>
+
+<div id="app" class="hidden">
+  <div class="wrap">
+    <header class="card">
+      <div class="left">
+        <h1>贴吧签到</h1>
+        <span class="badge" id="stateBadge"><i class="dot" id="dot"></i><span id="stateText">空闲</span></span>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button id="btnRun" class="primary">立即签到</button>
+        <button class="ghost" id="btnLogout">退出</button>
+      </div>
+    </header>
+
+    <div class="stats">
+      <div class="card stat"><div class="k">成功</div><div class="v ok" id="sOk">–</div></div>
+      <div class="card stat"><div class="k">失败</div><div class="v" id="sFail">–</div></div>
+      <div class="card stat"><div class="k">已签跳过</div><div class="v" id="sSkip">–</div></div>
+      <div class="card stat"><div class="k">经验</div><div class="v" id="sExp">–</div></div>
+    </div>
+
+    <div class="card section">
+      <h2>
+        <span>账号 <span class="muted" id="accMeta"></span></span>
+        <button class="ghost" id="btnAdd">+ 添加</button>
+      </h2>
+      <table>
+        <thead><tr>
+          <th>账号</th><th>已签</th><th class="num">成功</th>
+          <th class="num">失败</th><th class="num">经验</th><th style="width:96px"></th>
+        </tr></thead>
+        <tbody id="accBody"></tbody>
+      </table>
+      <div class="empty hidden" id="accEmpty">还没有账号，点右上角添加</div>
+    </div>
+
+    <details class="card section" id="failBox">
+      <summary><h2 style="border:none">失败明细 <span class="muted" id="failCount"></span></h2></summary>
+      <ul class="fails" id="failList"></ul>
+    </details>
+
+    <details class="card section">
+      <summary><h2 style="border:none">运行日志</h2></summary>
+      <ul class="log" id="logList"></ul>
+    </details>
+  </div>
+</div>
+
+<dialog id="dlg">
+  <form method="dialog" id="dlgForm">
+    <div class="dlg-head" id="dlgTitle">添加账号</div>
+    <div class="dlg-body">
+      <div class="field">
+        <label for="fName">账号名</label>
+        <input id="fName" type="text" placeholder="随便起个名字，如 大号" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="fCookie">Cookie</label>
+        <textarea id="fCookie" placeholder="BDUSS=xxxx; STOKEN=xxxx"></textarea>
+        <div class="hint">浏览器登录贴吧后从开发者工具复制。留空表示不修改已有 Cookie。</div>
+      </div>
+      <div class="err" id="dlgErr"></div>
+    </div>
+    <div class="dlg-foot">
+      <button value="cancel" class="ghost">取消</button>
+      <button value="save" class="primary" id="dlgSave">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast"></div>
+<script>
+(function(){
+  var $ = function(s){ return document.querySelector(s); };
+  var state = { data: null, editing: null, timer: null };
+
+  function toast(msg){
+    var t = $("#toast");
+    t.textContent = msg;
+    t.classList.add("show");
+    clearTimeout(t._h);
+    t._h = setTimeout(function(){ t.classList.remove("show"); }, 1800);
+  }
+
+  function api(path, body){
+    var opt = { credentials: "same-origin", headers: {} };
+    if (body !== undefined){
+      opt.method = "POST";
+      opt.headers["Content-Type"] = "application/json";
+      opt.body = JSON.stringify(body);
+    }
+    return fetch(path, opt).then(function(r){
+      return r.json().catch(function(){ return {}; }).then(function(j){
+        if (r.status === 401 && path !== "/api/login"){ showLogin(); throw new Error("未登录"); }
+        if (!r.ok) throw new Error(j.error || j.message || ("HTTP " + r.status));
+        return j;
+      });
+    });
+  }
+
+  function showLogin(){
+    $("#app").classList.add("hidden");
+    $("#login").classList.remove("hidden");
+    setTimeout(function(){ $("#pwd").focus(); }, 30);
+  }
+  function showApp(){
+    $("#login").classList.add("hidden");
+    $("#app").classList.remove("hidden");
+  }
+
+  function esc(el, text){ el.textContent = text == null ? "" : String(text); }
+
+  function render(d){
+    state.data = d;
+    var run = d.last_run;
+    var st = (run && run.stats) || {};
+    esc($("#sOk"), st.ok || 0);
+    esc($("#sFail"), st.fail || 0);
+    esc($("#sSkip"), st.skip || 0);
+    esc($("#sExp"), (st.exp ? "+" : "") + (st.exp || 0));
+    $("#sFail").className = "v" + (st.fail ? " bad" : "");
+    $("#sOk").className = "v" + (st.ok ? " ok" : "");
+
+    var dot = $("#dot"), badge = $("#stateText");
+    if (d.running){ dot.className = "dot run"; esc(badge, "签到中…"); }
+    else if (run && run.finished){ dot.className = "dot on"; esc(badge, "上次 " + (run.finished || "").slice(5, 16).replace("T", " ")); }
+    else { dot.className = "dot"; esc(badge, "空闲"); }
+    $("#btnRun").disabled = !!d.running;
+
+    var tb = $("#accBody");
+    tb.innerHTML = "";
+    (d.accounts || []).forEach(function(a){
+      var tr = document.createElement("tr");
+      function td(text, cls){
+        var c = document.createElement("td");
+        if (text !== undefined) c.textContent = text;
+        if (cls) c.className = cls;
+        tr.appendChild(c);
+        return c;
+      }
+      var nameTd = td();
+      var n = document.createElement("span");
+      n.textContent = a.name;
+      nameTd.appendChild(n);
+      if (!a.enabled){
+        var off = document.createElement("span");
+        off.className = "badge";
+        off.style.marginLeft = "6px";
+        off.textContent = "已停用";
+        nameTd.appendChild(off);
+      }
+      td(a.signed, "num");
+      td(a.ok || "-", "num ok");
+      td(a.fail || "-", "num bad");
+      td(a.exp ? "+" + a.exp : "-", "num");
+      var op = td(undefined, "ops");
+      var b1 = document.createElement("button");
+      b1.className = "ghost"; b1.textContent = "编辑";
+      b1.onclick = function(){ openDialog(a); };
+      var b2 = document.createElement("button");
+      b2.className = "ghost"; b2.textContent = "删除";
+      b2.onclick = function(){ del(a.name); };
+      op.appendChild(b1); op.appendChild(b2);
+      tb.appendChild(tr);
+    });
+    $("#accEmpty").classList.toggle("hidden", (d.accounts || []).length > 0);
+    esc($("#accMeta"), "共 " + (d.accounts || []).length + " 个 · 协议 " + d.protocol);
+
+    var fails = (run && run.failures) || [];
+    esc($("#failCount"), fails.length ? "(" + fails.length + ")" : "");
+    $("#failBox").open = fails.length > 0 && fails.length <= 8;
+    var fl = $("#failList");
+    fl.innerHTML = "";
+    if (!fails.length){
+      var li = document.createElement("li");
+      li.className = "muted";
+      li.style.padding = "14px 16px";
+      li.textContent = "没有失败记录";
+      fl.appendChild(li);
+    }
+    fails.forEach(function(f){
+      var li = document.createElement("li");
+      li.textContent = "[" + f.account + "] " + f.forum + " · " + (f.code || "") +
+                       " " + (f.msg || "");
+      li.style.color = "var(--bad)";
+      fl.appendChild(li);
+    });
+
+    schedule();
+  }
+
+  function schedule(){
+    clearTimeout(state.timer);
+    var running = state.data && state.data.running;
+    state.timer = setTimeout(refresh, running ? 4000 : 20000);
+  }
+
+  function refresh(){
+    if (!state.data) return;
+    api("/api/overview").then(render).catch(function(){});
+  }
+
+  function loadLog(){
+    api("/api/log?n=300").then(function(j){
+      var ul = $("#logList");
+      ul.innerHTML = "";
+      (j.lines || []).slice(-300).reverse().forEach(function(l){
+        var li = document.createElement("li");
+        li.textContent = l;
+        ul.appendChild(li);
+      });
+    }).catch(function(){});
+  }
+
+  // --- 弹窗 ---
+  function openDialog(acc){
+    state.editing = acc ? acc.name : null;
+    $("#dlgTitle").textContent = acc ? ("编辑 " + acc.name) : "添加账号";
+    $("#fName").value = acc ? acc.name : "";
+    $("#fName").readOnly = !!acc;
+    $("#fCookie").value = "";
+    $("#fCookie").placeholder = acc ? "留空表示不修改" : "BDUSS=xxxx; STOKEN=xxxx";
+    $("#dlgErr").textContent = "";
+    $("#dlg").showModal();
+  }
+
+  $("#dlgForm").addEventListener("submit", function(e){
+    var action = e.submitter ? e.submitter.value : "cancel";
+    if (action !== "save") return;
+    e.preventDefault();
+    var name = $("#fName").value.trim();
+    var cookie = $("#fCookie").value.trim();
+    if (!name){ $("#dlgErr").textContent = "账号名不能为空"; return; }
+    var payload = { name: name, enabled: true };
+    if (cookie) payload.cookie = cookie;
+    if (!state.editing && !cookie){
+      $("#dlgErr").textContent = "新账号必须填 Cookie";
+      return;
+    }
+    api("/api/account", payload).then(function(){
+      $("#dlg").close();
+      toast("已保存");
+      refresh();
+    }).catch(function(err){ $("#dlgErr").textContent = err.message; });
+  });
+
+  function del(name){
+    if (!confirm("删除账号 " + name + "？配置文件里会一并移除。")) return;
+    api("/api/account/delete", { name: name }).then(function(){
+      toast("已删除"); refresh();
+    }).catch(function(err){ toast(err.message); });
+  }
+
+  $("#btnAdd").onclick = function(){ openDialog(null); };
+  $("#btnRun").onclick = function(){
+    $("#btnRun").disabled = true;
+    api("/api/run", {}).then(function(){
+      toast("已开始签到"); refresh(); loadLog();
+    }).catch(function(err){ toast(err.message); $("#btnRun").disabled = false; });
+  };
+  $("#btnLogout").onclick = function(){
+    api("/api/logout", {}).finally(function(){ showLogin(); });
+  };
+
+  // --- 登录 ---
+  function doLogin(){
+    var p = $("#pwd").value;
+    if (!p) return;
+    $("#loginErr").textContent = "";
+    api("/api/login", { password: p }).then(function(){
+      $("#pwd").value = "";
+      showApp();
+      refresh(); loadLog();
+    }).catch(function(err){ $("#loginErr").textContent = err.message; });
+  }
+  $("#btnLogin").onclick = doLogin;
+  $("#pwd").addEventListener("keydown", function(e){ if (e.key === "Enter") doLogin(); });
+
+  document.addEventListener("visibilitychange", function(){
+    if (!document.hidden && state.data){ refresh(); }
+  });
+
+  // 进来先探一次
+  fetch("/api/overview", { credentials: "same-origin" }).then(function(r){
+    if (r.status === 401) return showLogin();
+    return r.json().then(function(d){ showApp(); render(d); loadLog(); });
+  }).catch(showLogin);
+})();
+</script>
+</body>
+</html>
