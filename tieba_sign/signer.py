@@ -451,7 +451,8 @@ class Signer:
         if self._fid_tbs:
             self.log.info("client_fid 使用客户端会话 tbs")
         else:
-            self.log.warn("未取到客户端 tbs，改用列表 tbs（可能报 errno=320022）")
+            self.log.error("未取到客户端会话 tbs，client_fid 无法签到"
+                           "（列表 tbs 打客户端接口必报 320022）")
 
     # ---------- 单吧签到 ----------
     def sign_one(self, cookie, name, tbs, fallback_tbs):
@@ -465,11 +466,14 @@ class Signer:
             return self._sign_client(cookie, name, tbs or fallback_tbs)
         if self.protocol == "client_fid":
             fid = self._fid_map.get(name)
+            # 列表接口（newmoindex）给的 tbs 是网页会话的，客户端签到必然报
+            # errno=320022；这里只用客户端会话 tbs，取不到就失败，不回落。
+            use_tbs = fallback_tbs or self._fid_tbs
+            if not use_tbs:
+                self.log.warn("%s吧 无客户端会话 tbs（不回落列表 tbs）", name)
+                return self._fail("", "无客户端会话 tbs")
             if not fid:
                 self.log.warn("%s吧 未取到 fid，退回 BDUSS 签名", name)
-            # 列表接口（newmoindex）给的 tbs 是网页会话的，客户端签到会报
-            # errno=320022；必须用 /dc/common/tbs 那条。
-            use_tbs = self._fid_tbs or tbs or fallback_tbs
             return self._sign_client(cookie, name, use_tbs, fid=fid)
         return self._sign_web(cookie, name, tbs, fallback_tbs)
 
@@ -631,7 +635,15 @@ class Signer:
             self.log.warn("账号 %s 未解析到关注吧（页面结构可能改版）", name)
             return {"account": name, "error": "empty_list", "ok": 0, "fail": 0}
         if self.protocol == "client_fid":
+            # fid 表按账号加载：不同账号关注的吧不同，复用上一个账号的会漏
+            self._fid_map = {}
+            self._fid_tbs = ""
             self.load_fids(cookie)
+            if not self._fid_map:
+                self.log.error("账号 %s 取 fid 列表失败，client_fid 不降级到其他协议"
+                               "（报告里的协议名必须与实际一致）", name)
+                return {"account": name, "ok": 0, "fail": 0, "exp": 0,
+                        "error": "fid_failed"}
         self.log.info("列表来源 %s，共 %d 个关注吧，开始逐吧串行签到", source, len(forums))
 
         exp0 = self.stats["exp"]
@@ -679,7 +691,8 @@ class Signer:
                     if new_tbs and new_tbs != fallback:
                         self.log.info("%s吧 用新 tbs 重试一次", forum)
                         fallback = new_tbs
-                        r = self.sign_one(cookie, forum, new_tbs, "")
+                        self._fid_tbs = new_tbs
+                        r = self.sign_one(cookie, forum, "", new_tbs)
             except CookieExpired as e:
                 self.log.error("账号 %s 中途凭证失效，中止该账号: %s", name, e)
                 acc_error = "cookie_expired"

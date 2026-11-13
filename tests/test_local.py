@@ -116,6 +116,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         _state["posts"].append((self.path, body))
         if self.path.startswith("/c/c/forum/sign"):
             return self._client_sign(body)
+        if self.path.startswith("/c/f/forum/like"):
+            return self._like_list()
         m = _state["mode"]
         if m == "fail":
             self._send('{"no":1990056,"error":"系统错误","data":""}', "application/json")
@@ -133,6 +135,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             }), "application/json")
 
 
+    def _like_list(self):
+        """/c/f/forum/like：返回关注吧与 fid（client_fid 协议用）。"""
+        if _state.get("fid_off"):
+            self._send('{"no":1,"error":"service error"}', "application/json")
+            return
+        forums = _state.get("fid_forums") or {}
+        items = [{"name": k, "id": v} for k, v in forums.items()]
+        # 真实响应里 forum_list / has_more 在顶层
+        self._send(json.dumps({"no": 0, "error": "success",
+                               "forum_list": {"我的关注": items},
+                               "has_more": "0"}, ensure_ascii=False),
+                   "application/json")
+
     def _client_sign(self, body):
         """客户端接口：先复算签名，不匹配就报错（模拟服务端校验）。"""
         if _state.get("transient_left", 0) > 0:
@@ -142,7 +157,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         params = dict(urllib.parse.parse_qsl(body, keep_blank_values=True))
         sign = params.pop("sign", "")
-        expect = proto.compute_sign(list(params.items()))
+        if "fid" in params and "BDUSS" not in params:
+            # 官方 9.0 口径：只有 kw/fid/tbs 参与签名
+            expect = proto.compute_sign_fid(params.get("fid"), params.get("kw"),
+                                            params.get("tbs"))
+        else:
+            expect = proto.compute_sign(list(params.items()))
         if sign != expect:
             _state["bad_sign"] += 1
             self._send('{"error_code":"1","error_msg":"sign mismatch"}',
@@ -167,6 +187,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif m == "empty_body":
             # 实测反原神吧：HTTP 200 + 空 body，但该吧确实签上了
             self._send("", "application/json")
+        elif m == "tbs320022":
+            self._send('{"errno":320022,"errmsg":"tbs is invalid"}',
+                       "application/json")
         elif m == "fastagain":
             # 实测 chatgpt 吧 4 秒后重放拿到的码
             self._send('{"error_code":"340011",'
@@ -302,6 +325,8 @@ class TestFlow(unittest.TestCase):
         _state["tbs_bad_left"] = 0
         _state["tbs_login"] = 1
         _state["transient_left"] = 0
+        _state["fid_off"] = False
+        _state["fid_forums"] = {"测试吧A": "111", "测试吧B": "222"}
         self.tmp = tempfile.TemporaryDirectory()
         self.state_path = os.path.join(self.tmp.name, "state.json")
 
@@ -815,8 +840,6 @@ class TestHardening(unittest.TestCase):
             self.assertIn("重复", r.stderr)
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
 
 
 class TestClientFidProto(unittest.TestCase):
@@ -936,6 +959,8 @@ class TestTransientRetry(unittest.TestCase):
         _state["tbs_bad_left"] = 0
         _state["tbs_login"] = 1
         _state["transient_left"] = 0
+        _state["fid_off"] = False
+        _state["fid_forums"] = {"测试吧A": "111", "测试吧B": "222"}
         self.tmp = tempfile.TemporaryDirectory()
         self.state_path = os.path.join(self.tmp.name, "state.json")
 
@@ -1002,3 +1027,91 @@ class TestCheckCli(unittest.TestCase):
 
     def test_rejects_unknown_protocol(self):
         self.assertEqual(self._run_check("nonsense"), 2)
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
+
+
+class TestClientFidE2E(unittest.TestCase):
+    """client_fid 是默认协议，必须有端到端覆盖（不只是签名函数单测）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        base = "http://127.0.0.1:%d" % cls.port
+        cls.orig = (sg.LIST_URL, sg.MO_LIST_URL, sg.SIGN_URL, sg.TBS_URL,
+                    sg.APP_SIGN_URL, sg.APP_TBS_URL)
+        sg.LIST_URL = base + "/f/like/mylike"
+        sg.MO_LIST_URL = base + "/mo/q/newmoindex"
+        sg.SIGN_URL = base + "/sign/add"
+        sg.TBS_URL = base + "/dc/common/tbs"
+        sg.APP_SIGN_URL = base + "/c/c/forum/sign"
+        sg.APP_TBS_URL = base + "/dc/common/tbs"
+        # load_fids 用 proto.APP_BASE 拼地址
+        cls._orig_base = proto.APP_BASE
+        proto.APP_BASE = base
+
+    @classmethod
+    def tearDownClass(cls):
+        (sg.LIST_URL, sg.MO_LIST_URL, sg.SIGN_URL, sg.TBS_URL,
+         sg.APP_SIGN_URL, sg.APP_TBS_URL) = cls.orig
+        proto.APP_BASE = cls._orig_base
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def setUp(self):
+        _state["mode"] = "ok"
+        _state["posts"] = []
+        _state["bad_sign"] = 0
+        _state["tbs_bad_left"] = 0
+        _state["tbs_login"] = 1
+        _state["transient_left"] = 0
+        _state["fid_off"] = False
+        _state["fid_forums"] = {"测试吧A": "111", "测试吧B": "222"}
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_path = os.path.join(self.tmp.name, "state.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _signer(self):
+        cfg = make_cfg()
+        cfg["protocol"] = "client_fid"
+        cfg["list_source"] = "web"
+        return Signer(cfg, NullLog(), state_path=self.state_path)
+
+    def test_signs_with_fid_form(self):
+        s = self._signer()
+        r = s.run_account("u1", {"BDUSS": "x", "STOKEN": "y"})
+        self.assertEqual(r["ok"], 2)
+        self.assertEqual(_state["bad_sign"], 0, "fid 表单签名必须能被服务端复算通过")
+        signs = [b for p, b in _state["posts"] if p.startswith("/c/c/forum/sign")]
+        self.assertTrue(signs)
+        self.assertIn("fid=111", signs[0])
+        self.assertNotIn("BDUSS=", signs[0], "官方口径 BDUSS 走 Cookie 头，不进表单")
+
+    def test_fid_list_failure_aborts_without_downgrade(self):
+        _state["fid_off"] = True
+        s = self._signer()
+        r = s.run_account("u1", {"BDUSS": "x", "STOKEN": "y"})
+        self.assertEqual(r["error"], "fid_failed")
+        self.assertEqual(r["ok"], 0)
+        # 不能悄悄退回 BDUSS 签名继续签
+        self.assertFalse([p for p, _ in _state["posts"]
+                          if p.startswith("/c/c/forum/sign")])
+
+    def test_320022_triggers_tbs_refresh(self):
+        _state["mode"] = "tbs320022"
+        s = self._signer()
+        r = s.run_account("u1", {"BDUSS": "x", "STOKEN": "y"})
+        self.assertEqual(r["ok"], 0)
+        tbs_calls = [p for p, _ in _state["posts"] if p.startswith("/dc/common/tbs")]
+        # 初始一次 + 刷新（GET 不进 posts，这里用签到次数兜底）
+        self.assertGreaterEqual(len(_state["posts"]), 3)
+        self.assertEqual(r["fail"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

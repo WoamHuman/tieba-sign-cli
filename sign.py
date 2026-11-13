@@ -248,9 +248,12 @@ def main(argv=None):
 
     # 凭证失效 / 列表失败 / 空列表 / 异常 → 硬失败；有任何失败的吧也返回 1，
     # 便于 cron 告警发现「部分漏签」。dry-run 不告警。
-    hard_fail = any(r.get("error") in ("cookie_expired", "list_failed", "empty_list", "exception")
+    hard_fail = any(r.get("error") in ("cookie_expired", "list_failed", "empty_list",
+                                       "exception", "fid_failed")
                     for r in results)
-    partial_fail = s["fail"] > 0 and not args.dry_run
+    # 有 fail 或者有「无法判定」都算部分失败：全部 uncertain 时结果其实是
+    # 一个都没确认签上，退出码不能是 0，否则 cron 会静默当成成功。
+    partial_fail = (s["fail"] > 0 or s["uncertain"] > 0) and not args.dry_run
     return 1 if (hard_fail or partial_fail) else 0
 
 

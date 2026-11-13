@@ -44,7 +44,8 @@ RETRY_CODES = frozenset(("300004",))
 # 注意 "1" 同时也是「未登录」的 error_code，必须靠 info.needlogin 先区分，
 # 否则会把凭证失效误当成 tbs 过期反复重试（实测未登录响应：
 # {"error_code":"1","error_msg":"用户未登录或登录失败...","info":{"needlogin":"1"}}）
-TBS_INVALID_CODES = frozenset(("1", "2", "4", "5"))
+# 320022=tbs 与 fid 会话不匹配（用列表 tbs 去打客户端签到的典型症状）
+TBS_INVALID_CODES = frozenset(("1", "2", "4", "5", "320022"))
 
 
 class Result:
