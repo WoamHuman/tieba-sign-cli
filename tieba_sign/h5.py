@@ -1,8 +1,8 @@
-"""H5 每日签到任务（usergrowth page_sign，每天 +5 成长值）。
+"""H5 每日签到任务（usergrowth page_sign，基础 +5 成长值/天，连签有额外加成）。
 
 与逐吧签到是两套独立奖励：
-- 逐吧签到：每个关注吧 +8 经验（client_fid 协议，见 signer.py）
-- H5 任务：每天 1 次 +5 成长值，接口 POST /mo/q/usergrowth/commitUGTaskInfo
+- 逐吧签到：每个关注吧的经验由服务端返回 sign_bonus_point（客户端口径 6 或 8），见 signer.py
+- H5 任务：每天 1 次，基础 +5 成长值，连签加成最高 +15，接口 POST /mo/q/usergrowth/commitUGTaskInfo
 
 接口（见上传的 h5_sign.py / README.md）：
   GET  http://tieba.baidu.com/dc/common/tbs

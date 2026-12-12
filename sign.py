@@ -4,7 +4,7 @@
 用法：
     python3 sign.py --check           # 只校验配置与凭证格式，不发请求
     python3 sign.py --dry-run         # 拉取列表但不提交签到，预演节奏
-    python3 sign.py                  # 正式运行（逐吧签到 + H5 每日任务 +5 成长值）
+    python3 sign.py                  # 正式运行（逐吧签到 + H5 每日任务）
     python3 sign.py --h5-only        # 只做 H5 每日任务，不逐吧签到
     python3 sign.py --no-h5          # 只逐吧签到，跳过 H5 每日任务
     python3 sign.py --once            # 强制忽略当日 state（默认跳过已签的吧）
@@ -119,7 +119,7 @@ def main(argv=None):
     ap.add_argument("--check", action="store_true", help="只校验配置，不联网")
     ap.add_argument("--dry-run", action="store_true", help="拉列表但不提交签到")
     ap.add_argument("--once", action="store_true", help="忽略当日 state，重复签到（不建议）")
-    ap.add_argument("--h5-only", action="store_true", help="只做 H5 每日任务（+5 成长值），不逐吧签到")
+    ap.add_argument("--h5-only", action="store_true", help="只做 H5 每日任务（成长值），不逐吧签到")
     ap.add_argument("--no-h5", action="store_true", help="跳过 H5 每日任务，只逐吧签到")
     ap.add_argument("--log-level", default=None)
     ap.add_argument("--quiet", action="store_true")
@@ -200,7 +200,7 @@ def main(argv=None):
         log.info("待签账号 %d 个 | 协议 %s | 模式 %s%s",
                  len(active), signer.protocol, "DRY-RUN" if args.dry_run else "正式",
                  " | 仅 H5" if args.h5_only else (" | 跳过 H5" if args.no_h5 else " | 含 H5 每日任务"))
-        # H5 每日任务：与逐吧签到独立，+5 成长值/天。--no-h5 跳过。
+        # H5 每日任务：与逐吧签到独立，基础 +5 成长值/天（连签更多）。--no-h5 跳过。
         h5 = None
         h5_results = []
         if not args.no_h5:

@@ -7,7 +7,7 @@
 | `python3 sign.py --check` | 校验配置与凭证格式，**不联网** |
 | `python3 sign.py --dry-run` | 拉列表 + 打印将签的吧，**不 POST、不写 state** |
 | `python3 sign.py` | 正式签到（逐吧 + H5 每日任务） |
-| `python3 sign.py --h5-only` | 只做 H5 每日任务（+5 成长值） |
+| `python3 sign.py --h5-only` | 只做 H5 每日任务（成长值） |
 | `python3 sign.py --no-h5` | 只逐吧签到，跳过 H5 |
 | `python3 sign.py --once` | 忽略 state 强制重跑（不建议，会重复打接口） |
 | `python3 sign.py --config PATH` | 指定配置文件（优先于 `TIEBA_CONFIG`） |
