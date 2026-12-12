@@ -129,7 +129,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/c/c/forum/sign"):
             return self._client_sign(body)
         if self.path.startswith("/c/f/forum/like"):
-            return self._like_list()
+            return self._like_list(body)
         m = _state["mode"]
         if m == "fail":
             self._send('{"no":1990056,"error":"系统错误","data":""}', "application/json")
@@ -147,17 +147,49 @@ class Handler(http.server.BaseHTTPRequestHandler):
             }), "application/json")
 
 
-    def _like_list(self):
-        """/c/f/forum/like：返回关注吧与 fid（client_fid 协议用）。"""
+    def _like_list(self, body=""):
+        """/c/f/forum/like：返回关注吧与 fid（client_fid 协议用）。
+
+        按 page_no/page_size 分页返回，has_more 按是否还有下一页算。
+        _state["like_truncate_min_size"] 设为 N 时，page_size >= N 的请求
+        返回截断响应（声明 500 字节只写 20 字节后断开），模拟出口按量截断。
+        """
         if _state.get("fid_off"):
             self._send('{"no":1,"error":"service error"}', "application/json")
             return
+        params = dict(urllib.parse.parse_qsl(body, keep_blank_values=True))
+        try:
+            page_no = int(params.get("page_no", "1"))
+        except ValueError:
+            page_no = 1
+        try:
+            page_size = int(params.get("page_size", "100"))
+        except ValueError:
+            page_size = 100
         forums = _state.get("fid_forums") or {}
-        items = [{"name": k, "id": v} for k, v in forums.items()]
+        items_all = [{"name": k, "id": v} for k, v in forums.items()]
+        trunc_min = _state.get("like_truncate_min_size")
+        if trunc_min and page_size >= trunc_min:
+            full = json.dumps({"no": 0, "error": "success",
+                               "forum_list": {"我的关注": items_all},
+                               "has_more": "1"}, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "500")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(full[:20])
+            self.wfile.flush()
+            self.close_connection = True
+            return
+        start = (page_no - 1) * page_size
+        end = start + page_size
+        items = items_all[start:end]
+        has_more = "1" if end < len(items_all) else "0"
         # 真实响应里 forum_list / has_more 在顶层
         self._send(json.dumps({"no": 0, "error": "success",
                                "forum_list": {"我的关注": items},
-                               "has_more": "0"}, ensure_ascii=False),
+                               "has_more": has_more}, ensure_ascii=False),
                    "application/json")
 
     def _client_sign(self, body):
@@ -524,7 +556,8 @@ class TestClientProtocol(unittest.TestCase):
         cfg = make_cfg()
         cfg["protocol"] = "client"
         for k, v in kw.items():
-            if k in ("list_source", "client_version", "timeout"):
+            if k in ("list_source", "client_version", "timeout",
+                     "exclude_forums"):
                 cfg[k] = v
             else:
                 cfg["pace"][k] = v
@@ -578,6 +611,25 @@ class TestClientProtocol(unittest.TestCase):
         self.assertEqual(r["ok"], 0)
         self.assertEqual(r["fail"], 2)
         self.assertEqual(s.stats["exp"], 0)
+
+    def test_hard_fail_does_not_trip_abort(self):
+        # 340006 封禁是该吧的确定状态，不是账号风控信号：
+        # 两个被封的吧都应尝试并计失败，但整轮不能因此中止。
+        _state["mode"] = "fail"          # 340006 封禁
+        s = self._signer(max_fail_abort=1)
+        r = s.run_account("u1", {"BDUSS": "x"})
+        self.assertEqual(r["fail"], 2)
+        self.assertEqual(s.stats["abort"], 0, "硬失败不占中止配额")
+
+    def test_exclude_forums_skipped(self):
+        # 排除名单里的吧不发任何请求、不计失败，只计排除。
+        s = self._signer(exclude_forums=["测试吧A"])
+        r = s.run_account("u1", {"BDUSS": "x"})
+        self.assertEqual(r["ok"], 1, "只签剩下的测试吧B")
+        self.assertEqual(r["fail"], 0)
+        self.assertEqual(s.stats["excluded"], 1)
+        paths = [p[0] for p in _state["posts"]]
+        self.assertEqual(paths.count("/c/c/forum/sign"), 1)
 
     def test_client_zero_without_bonus_is_uncertain(self):
         # 实测：已签/签太快时返回 error_code=0 且整个 user_info 缺失
@@ -1172,19 +1224,22 @@ class TestLikeSource(unittest.TestCase):
         cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         cls.base = "http://127.0.0.1:%d" % cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
-        cls.orig = (sg.LIST_URL, sg.APP_SIGN_URL, sg.APP_TBS_URL, proto.APP_BASE)
+        cls.orig = (sg.LIST_URL, sg.MO_LIST_URL, sg.APP_SIGN_URL, sg.APP_TBS_URL, proto.APP_BASE)
+        sg.LIST_URL = cls.base + "/f/like/mylike"
+        sg.MO_LIST_URL = cls.base + "/mo/q/newmoindex"
         sg.APP_SIGN_URL = cls.base + "/c/c/forum/sign"
         sg.APP_TBS_URL = cls.base + "/dc/common/tbs"
         proto.APP_BASE = cls.base
 
     @classmethod
     def tearDownClass(cls):
-        (sg.LIST_URL, sg.APP_SIGN_URL, sg.APP_TBS_URL, proto.APP_BASE) = cls.orig
+        (sg.LIST_URL, sg.MO_LIST_URL, sg.APP_SIGN_URL, sg.APP_TBS_URL, proto.APP_BASE) = cls.orig
         cls.srv.shutdown()
         cls.srv.server_close()
 
     def setUp(self):
         _state.update(mode="ok", posts=[], bad_sign=0, tbs_bad_left=0, tbs_login=1,
+                      mobile="ok", like_truncate_min_size=None,
                       transient_left=0, fid_off=False,
                       fid_forums={"测试吧A": "111", "测试吧B": "222"})
         self.tmp = tempfile.TemporaryDirectory()
@@ -1214,6 +1269,57 @@ class TestLikeSource(unittest.TestCase):
         s = Signer(cfg, NullLog(), state_path=self.state_path)
         r = s.run_account("u1", {"BDUSS": "x", "STOKEN": "y"})
         self.assertEqual(r["error"], "empty_list")
+
+    def test_auto_falls_back_to_like_when_mobile_truncated(self):
+        # 2026-11-24 补跑实测：移动端在 3226 字节处截断，网页版回退又
+        # RemoteDisconnected。auto 现在应先试分段拉取（like），再回退网页版。
+        # 这里 mobile=off（返回 {}，解析后 None），mode=login（网页版会报
+        # 凭证失效），分段拉取成功就应正常签到，不报 cookie_expired。
+        _state["mobile"] = "off"
+        _state["mode"] = "login"
+        cfg = make_cfg()
+        cfg["protocol"] = "client_fid"
+        cfg["list_source"] = "auto"
+        cfg["like_page_size"] = 10
+        s = Signer(cfg, NullLog(), state_path=self.state_path)
+        r = s.run_account("u1", {"BDUSS": "x", "STOKEN": "y"})
+        self.assertEqual(r["error"], None)
+        self.assertEqual(r["ok"], 2)
+        like_posts = [b for p, b in _state["posts"] if p.startswith("/c/f/forum/like")]
+        self.assertTrue(like_posts, "应走过分段拉取")
+
+    def test_like_paginates_with_small_page_size(self):
+        # 25 个吧，page_size=10，应分 3 页取全（10+10+5），不漏不重。
+        _state["fid_forums"] = {("分页吧%02d" % i): str(1000 + i) for i in range(25)}
+        cfg = make_cfg()
+        cfg["protocol"] = "client_fid"
+        cfg["list_source"] = "like"
+        cfg["like_page_size"] = 10
+        s = Signer(cfg, NullLog(), state_path=self.state_path)
+        forums, source = s.fetch_forums({"BDUSS": "x"})
+        self.assertEqual(source, "like")
+        self.assertEqual(len(forums), 25)
+        self.assertEqual(len({n for n, _t, _s in forums}), 25, "去重后不应丢吧")
+        like_posts = [b for p, b in _state["posts"] if p.startswith("/c/f/forum/like")]
+        self.assertGreaterEqual(len(like_posts), 3, "应发 3 页请求")
+        self.assertTrue(all("page_size=10" in b for b in like_posts))
+
+    def test_like_shrinks_page_size_on_truncation(self):
+        # page_size=20 的请求被截断（mock 按 like_truncate_min_size=11 掐断），
+        # 应自动减半到 10 再试同一页，最终取全 2 个吧，不报空列表。
+        _state["like_truncate_min_size"] = 11
+        cfg = make_cfg()
+        cfg["protocol"] = "client_fid"
+        cfg["list_source"] = "like"
+        cfg["like_page_size"] = 20
+        s = Signer(cfg, NullLog(), state_path=self.state_path)
+        forums, source = s.fetch_forums({"BDUSS": "x"})
+        self.assertEqual(source, "like")
+        self.assertEqual(len(forums), 2)
+        like_posts = [b for p, b in _state["posts"] if p.startswith("/c/f/forum/like")]
+        self.assertIn("page_size=20", like_posts[0], "首试应用配置的 20")
+        self.assertTrue(any("page_size=10" in b for b in like_posts),
+                        "截断后应缩小到 10 再试")
 
 
 class TestParseLikeShapes(unittest.TestCase):

@@ -243,8 +243,15 @@ class Signer:
         self.client = Client(timeout=_num(cfg.get("timeout", 15), 15.0, 1.0, 120.0),
                              logger=log)
         self.notify = cfg.get("notify") or {}
+        # 排除名单：这些吧每次直接跳过，不发任何请求、不计失败。
+        # 用于被封禁/黑名单的吧（硬失败 340006/340008/160004/1990055），
+        # 否则它们会占满 max_fail_abort 的连续失败配额，把整轮打停。
+        raw_ex = cfg.get("exclude_forums") or []
+        if isinstance(raw_ex, str):
+            raw_ex = [raw_ex]
+        self.exclude_forums = {str(x).strip() for x in raw_ex if str(x).strip()}
         self.stats = {"ok": 0, "already": 0, "skip": 0, "fail": 0,
-                      "abort": 0, "uncertain": 0, "exp": 0}
+                      "abort": 0, "uncertain": 0, "exp": 0, "excluded": 0}
         # 失败明细，供面板/报告展示：{account, forum, code, msg}
         self.failures = []
         # 最近一次单吧失败的错误码/消息（_sign_forum 只返回字符串状态）
@@ -257,12 +264,15 @@ class Signer:
         """优先走移动端 JSON 列表（一次请求拿列表 + tbs + is_sign）。
 
         返回 (forums, source)。forums 元素为 (吧名, tbs, 是否已签)。
-        移动端不可用时自动回退 Web 页面翻页，行为与旧版一致。
+        移动端不可用时先试分段拉取（like，小分页），再回退 Web 页面翻页。
+        分段拉取是 2026-11-25 的修复：移动端一次返回全部 179 个吧（十几 KB），
+        某些出口会在 ~3226 字节处截断（2026-11-24 23:38 补跑实测），
+        小分页能把单次响应压到阈值以下。
         """
         src = self.cfg.get("list_source", "auto")
         if src == "like":
             return self._fetch_like(cookie), "like"
-        if self.cfg.get("list_source", "auto") in ("auto", "mobile"):
+        if src in ("auto", "mobile"):
             try:
                 r = self._fetch_mobile(cookie)
                 if r is not None:
@@ -270,30 +280,60 @@ class Signer:
             except CookieExpired:
                 raise
             except Exception as e:
-                self.log.warn("移动端列表不可用，回退网页版: %s", str(e)[:120])
-            if self.cfg.get("list_source") == "mobile":
+                self.log.warn("移动端列表不可用: %s", str(e)[:120])
+            if src == "mobile":
                 return [], "mobile"   # 空列表由上层报 empty_list（比 list_failed 更准确）
+            # auto：先试分段拉取，再回退网页版。网页版 mylike 单页也很大，
+            # 同样会被截断 / RemoteDisconnected，放在最后。
+            try:
+                r = self._fetch_like(cookie)
+                if r:
+                    return r, "like"
+                self.log.warn("分段拉取未取到吧，回退网页版")
+            except CookieExpired:
+                raise
+            except Exception as e:
+                self.log.warn("分段拉取不可用，回退网页版: %s", str(e)[:120])
         return self._fetch_web(cookie), "web"
 
     def _fetch_like(self, cookie):
-        """客户端关注吧接口 /c/f/forum/like。
+        """客户端关注吧接口 /c/f/forum/like，分段拉取。
 
-        作为第三条列表路径：单页大小可调，某些出口会把 >3KB 的响应从
-        中途截断（移动端一次返回全部关注吧，动辄十几 KB），这里用小分页
-        就能落回阈值以下。代价是拿不到 is_sign，已签的吧靠服务端返回码判断。
+        单页大小可调，某些出口会把 >3KB 的响应从中途截断（移动端一次返回
+        全部关注吧，动辄十几 KB，2026-11-24 补跑在 3226 字节处被截断），
+        这里用小分页就能落回阈值以下。默认 page_size=10（约 1KB/页），
+        解析失败（截断的 JSON）时自动减半到最小 5 再试同一页，最多 3 次。
+        代价是拿不到 is_sign，已签的吧靠服务端返回码判断。
         """
-        page_size = int(_num(self.cfg.get("like_page_size", 20), 20, 5, 100))
+        page_size = int(_num(self.cfg.get("like_page_size", 10), 10, 5, 50))
         max_pages = int(_num(self.cfg.get("like_max_pages", 100), 100, 1, 500))
         url = proto.APP_BASE + proto.LIKE_PATH
         out, seen = [], set()
         page = 1
+        cur_size = page_size
         while page <= max_pages:
-            form = proto.build_like_form(page, page_size)
-            _, _, text = self.client.post(url, form_headers(cookie), form, retries=0)
-            try:
-                items, more, why = proto.parse_like_page(parse_json(text))
-            except Exception as e:
-                self.log.warn("like 列表第 %d 页解析失败: %s", page, str(e)[:80])
+            items = None
+            more = False
+            why = ""
+            for _attempt in range(3):
+                form = proto.build_like_form(page, cur_size)
+                try:
+                    _, _, text = self.client.post(
+                        url, form_headers(cookie), form,
+                        retries=self.pace.retry)
+                    items, more, why = proto.parse_like_page(parse_json(text))
+                    break
+                except Exception as e:
+                    self.log.warn("like 列表第 %d 页解析失败（page_size=%d）: %s",
+                                  page, cur_size, str(e)[:80])
+                    if cur_size <= 5:
+                        items = None
+                        break
+                    cur_size = max(5, cur_size // 2)
+                    self.log.warn("like 列表第 %d 页缩小分页到 %d 重试",
+                                  page, cur_size)
+                    continue
+            if items is None:
                 break
             if why:
                 self.log.warn("like 列表第 %d 页异常: %s", page, why)
@@ -305,8 +345,10 @@ class Signer:
             if not more or not items:
                 break
             page += 1
+            if page <= max_pages:
+                self.pace.between_pages(self.log)
         self.log.info("like 列表取到 %d 个吧（page_size=%d，共 %d 页）",
-                      len(out), page_size, page)
+                      len(out), cur_size, page)
         return out
 
     def _fetch_mobile(self, cookie):
@@ -465,9 +507,12 @@ class Signer:
         if self._fid_map:
             return
         url = proto.APP_BASE + proto.LIKE_PATH
+        # 同 _fetch_like：默认 100 个吧一页会被出口在 ~3226 字节处截断，
+        # 这里也用小分页（默认 10），页间加抖动。
+        page_size = int(_num(self.cfg.get("like_page_size", 10), 10, 5, 50))
         page = 1
         while page <= 20:
-            form = proto.build_like_form(page)
+            form = proto.build_like_form(page, page_size)
             try:
                 _, _, text = self.client.post(
                     url, form_headers(cookie), form, retries=self.pace.retry)
@@ -488,6 +533,7 @@ class Signer:
             if not more or not items:
                 break
             page += 1
+            self.pace.between_pages(self.log)
         self.log.info("已取得 %d 个吧的 fid", len(self._fid_map))
         self._fid_tbs = self.fetch_client_tbs(cookie)
         if self._fid_tbs:
@@ -706,6 +752,11 @@ class Signer:
         acc_ok = acc_fail = 0
         acc_error = None
         for idx, (forum, tbs, pre_signed) in enumerate(forums):
+            if forum in self.exclude_forums:
+                self.log.info("%s吧 在排除名单中，跳过", forum)
+                self.stats["skip"] += 1
+                self.stats["excluded"] += 1
+                continue
             if self.state.done(name, forum):
                 self.log.info("%s吧 今日已签（state 跳过）", forum)
                 self.stats["skip"] += 1
@@ -770,19 +821,27 @@ class Signer:
             else:
                 self.stats["fail"] += 1
                 acc_fail += 1
-                consecutive_fail += 1
                 _code, _msg = self._last_fail
                 self.failures.append({"account": name, "forum": forum,
                                       "code": _code, "msg": _msg[:120]})
-                if (self.pace.max_fail_abort > 0
-                        and consecutive_fail >= self.pace.max_fail_abort):
-                    self.log.error("账号 %s 连续 %d 个吧失败，中止以防风控放大",
-                                   name, consecutive_fail)
-                    self.stats["abort"] += 1
-                    break
-                # 失败后额外退避，避免短时间内连续撞同一错误
-                self.pace._sleep(self.pace.fail_min, self.pace.fail_max,
-                                 "失败退避", self.log)
+                if _code in proto.HARD_CODES:
+                    # 硬失败（封禁/黑名单/未实名）是该吧的确定状态，重试无意义，
+                    # 也不代表账号被风控：不计入连续失败、不触发失败退避，
+                    # 整轮继续签后面的吧。应把这类吧加进 exclude_forums，
+                    # 下次彻底不再请求。
+                    self.log.warn("%s吧 硬失败 code=%s，不计入连续失败",
+                                  forum, _code)
+                else:
+                    consecutive_fail += 1
+                    if (self.pace.max_fail_abort > 0
+                            and consecutive_fail >= self.pace.max_fail_abort):
+                        self.log.error("账号 %s 连续 %d 个吧失败，中止以防风控放大",
+                                       name, consecutive_fail)
+                        self.stats["abort"] += 1
+                        break
+                    # 失败后额外退避，避免短时间内连续撞同一错误
+                    self.pace._sleep(self.pace.fail_min, self.pace.fail_max,
+                                     "失败退避", self.log)
             if idx < len(forums) - 1:
                 self.pace.between_signs(self.log)
 

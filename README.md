@@ -1,44 +1,99 @@
 # tieba-sign
 
-贴吧自动签到，一个挂在服务器上跑的脚本。
+贴吧自动签到：零依赖 Python CLI + 可选 Web 面板。
 
-只做签到。不做灌水、点赞、封禁、删帖——那些不是"签个到"该干的事。
+每天做两件事，奖励互不相干：
 
-- 零依赖：Python 3.7+ 标准库，不需要数据库、不需要 Web 服务器（面板也是可选的）
-- 严格节流：吧间 3–8s、每 10 吧 8–20s、账号间 20–45s，失败再退避
-- 错误分得清：已签 / 签得太快 / 封禁 / 服务端瞬时错误 / 无法判定，各有各的处理
-- 每日幂等：`state.json` 记录当天签过的吧，重跑 cron 不会重复打接口
-- 协议有出处：`client_fid` 协议来自官方 9.0 客户端的反编译实证，不是猜的
-- 可选面板：一个页面管账号、看今天签成什么样
+- **逐吧签到** —— 关注的每个吧 +8 经验（客户端 `/c/c/forum/sign`，`tiebaclient!!!` 签名）
+- **H5 每日任务** —— 任务中心的「页面签到」每天 **+5 成长值**（`/mo/q/usergrowth/commitUGTaskInfo`）
+
+社区里绝大多数签到脚本只做逐吧签到。这个项目把 H5 成长值任务也接进来了，接口参数、必须用 http 取 tbs、CUID 依赖、提交后复核这些坑都写在 [docs/H5.md](docs/H5.md) 里。同类实现可参考 [`aiotieba`](https://github.com/lumina37/aiotieba)（Python 库）、[`tbsign_go`](https://github.com/BANKA2017/tbsign_go)（Go）。
+
+只做签到。不灌水、不点赞、不封禁、不删帖。
+
+## 特点
+
+- **零依赖**：Python 3.7+ 标准库，没有 `asyncio`、没有编译扩展、不需要数据库。面板也是可选的。
+- **慢是特性**：单线程串行，吧间 3–8 秒随机抖动，每 10 个吧长休 8–20 秒，账号间 20–45 秒，失败再退避。没有连接池，`Connection: close`。
+- **错误分得清**：已签 / 签得太快 / 封禁 / 服务端瞬时错误 / 无法判定，各有各的处理，不做"非零即失败"的粗暴判断。
+- **每日幂等**：`state.json` + `h5_state.json` 按天记录，cron 重跑不会重复打接口。
+- **凭证失效快速熔断**：列表返回未登录、跳 passport、`user have no real name` 时立即中止该账号，不发后续请求。
+- **可告警的退出码**：`0` 正常 / `1` 有失败 / `2` 配置错误 / `3` 已有实例在跑。
 
 ## 快速开始
 
 ```bash
+git clone https://github.com/WoamHuman/tieba-sign-cli.git
+cd tieba-sign-cli
 cp config.example.json config.json
-chmod 600 config.json          # 里面有 BDUSS，等同于登录态
+chmod 600 config.json          # 里面是登录态，等同密码
 
 # 填 accounts[].cookie，形如：
-#   BDUSS=xxxx; STOKEN=xxxx
+#   BDUSS=xxxx; STOKEN=xxxx; CUID=BACxxxx|0
 
-python3 sign.py --check        # 只校验配置，不联网
-python3 sign.py --dry-run      # 拉列表但不提交
-python3 sign.py                # 正式签到
+python3 sign.py --check        # 只校验配置格式，不联网
+python3 sign.py --dry-run      # 拉列表、打印要签的吧，不提交
+python3 sign.py                # 正式跑：逐吧签到 + H5 每日任务
 ```
 
-`state.json` 和 `last_run.json` 会自动生成，不用手建。
+`state.json`、`h5_state.json`、`last_run.json` 会自动生成，不用手建。
+
+### Cookie 怎么取
+
+1. 浏览器登录 `https://tieba.baidu.com`
+2. F12 → Network → 刷新 → 点任一 `tieba.baidu.com` 请求
+3. Request Headers → 复制整条 `Cookie`
+4. 粘进 `config.json`
+
+逐吧签到只需要 `BDUSS`（`STOKEN` 可选）；**H5 任务必须带 `CUID`**，所以要用手机 WebView 登录态复制完整 Cookie。`--check` 会提示缺 CUID。
+
+## H5 每日任务
+
+贴吧 H5 任务中心有个「页面签到」，每天一次 +5 成长值，和逐吧经验是两条完全独立的奖励线。
+
+接口三连：
+
+| 步骤 | 请求 | 说明 |
+|---|---|---|
+| 取 tbs | `GET http://tieba.baidu.com/dc/common/tbs` | **必须 http 直连**，https 会 301 并丢 Cookie，返回 `is_login=0` |
+| 查状态 | `GET https://tieba.baidu.com/mo/q/usergrowth/showUserGrowth?client_type=2&client_version=12.74.7.0` | 在 `data.tab_list[].task_type_list[].task_list[]` 里找 `act_type == "page_sign"`，`status` 1=未签 2=已签 |
+| 提交 | `POST https://tieba.baidu.com/mo/q/usergrowth/commitUGTaskInfo` | form：`tbs`、`act_type=page_sign`、`client_type=2`、`cuid`。**无签名** |
+
+几个实战要点：
+
+- 提交后**不信返回的 `no:0`**，等 2 秒重新查 `status == 2` 才算成功；`commit` 用 `retries=0`，非幂等操作不重试。
+- 响应体较大，出口代理容易中途截断。客户端请求 gzip，JSON 解析失败时退回正则从半截文本里抠 `status` / `growth_info.value`。
+- 同一天同一账号只提交一次（`h5_state.json` 按 `utc_offset_hours` 算"今天"）。
+- H5 失败不影响逐吧签到：异常在内部捕获，结果记进报告和 `last_run.json` 的 `h5` 字段。
+
+命令行：`--h5-only` 只做 H5，`--no-h5` 只逐吧签到。
+
+更多细节（字段结构、容错解析、CUID 格式）见 [docs/H5.md](docs/H5.md)。
+
+## 配置
+
+常用项（完整参考见 [docs/CLI.md](docs/CLI.md)）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `accounts[]` | — | `{name, enabled, cookie}`，串行执行，`name` 唯一 |
+| `protocol` | `client` | `client`=客户端签名 / `client_fid`=官方 9.0 口径 / `web`=网页无签名备用 |
+| `list_source` | `auto` | `auto`=移动端→分段→网页逐级回退；`like` / `mobile` / `web` 可强制 |
+| `exclude_forums` | `[]` | 排除名单，不发请求、不计失败；`run_daily.py` 会把硬失败的吧自动加进来 |
+| `utc_offset_hours` | `8` | state 的「今天」按此偏移，服务器跑 UTC 时保持 8 |
+| `pace.*` | 见示例 | 所有间隔都是秒级随机抖动，默认偏保守 |
+| `notify.webhook` | 空 | 任意收 JSON POST 的地址（Server酱 / 钉钉 / 飞书 / 企微） |
 
 ## 面板（可选）
 
 ```bash
-python3 panel.py --config config.json          # 默认 http://127.0.0.1:8848
+python3 panel.py --config config.json                        # 127.0.0.1:8848
 python3 panel.py --config config.json --host 0.0.0.0 --port 8848
 ```
 
-首次启动如果没有设密码，会生成一个随机密码写进 `config.json` 的 `panel.password` 并打印出来。也可以用环境变量 `TIEBA_PANEL_PASSWORD`。
+首次启动若未设密码，会生成随机密码写进 `config.json` 的 `panel.password` 并打印。也可以设环境变量 `TIEBA_PANEL_PASSWORD`。
 
-面板能做的：看今天每个账号签了多少吧、成功/失败/经验、失败明细、运行日志，手动触发一次签到，增删改账号（直接写回 `config.json`）。
-
-默认只监听 `127.0.0.1`。要远程访问，请自己套一层反向代理 + HTTPS，或者走 WireGuard/Tailscale——面板的认证只有一个密码，不适合直接暴露在公网。
+面板能看今天每个账号签了多少吧、成功/失败/经验/成长值、失败明细、运行日志，手动触发签到，增删改账号（写回 `config.json`）。默认只监听 `127.0.0.1`——只有一个密码的认证不适合直接暴露公网，远程访问请套反向代理 + HTTPS 或走 WireGuard / Tailscale。
 
 ## 部署
 
@@ -46,42 +101,49 @@ python3 panel.py --config config.json --host 0.0.0.0 --port 8848
 
 ```bash
 sudo cp deploy/tieba-sign.service deploy/tieba-sign.timer /etc/systemd/system/
+sudo systemctl daemon-reload
 sudo systemctl enable --now tieba-sign.timer
+systemctl list-timers tieba-sign.timer
 ```
 
-`sign.py` 的退出码可以直接给告警用：`0` 全部成功、`1` 有吧失败或凭证失效、`2` 配置错误、`3` 已有实例在跑。
+timer 用 `OnCalendar=*-*-* 08:00:00` + `RandomizedDelaySec=900`，避免固定时刻撞车。
 
-## 配置要点
+`run_daily.py` 是带自愈的包装器：跑完若发现吧被封禁/黑名单/未实名（`340006` / `340008` / `160004` / `1990055`），自动写进 `exclude_forums` 再重跑一次（只重跑一次，已签的吧由 state 跳过）。
 
-| 字段 | 默认 | 说明 |
-|---|---|---|
-| `protocol` | `client` | `client_fid`（官方 9.0 口径，推荐）、`client`、`web` |
-| `list_source` | `mo` | `mo` 走移动端 JSON 列表（一次请求拿列表+tbs+is_sign），`web` 走网页翻页 |
-| `retry_transient` | `2` | 服务端瞬时错误（`300004`）的退避重试次数 |
-| `max_fail_abort` | `3` | 连续失败多少个吧就中止该账号，防风控放大；`0` 关闭 |
-| `utc_offset_hours` | `8` | 服务器不是东八区时用来对"今天" |
-| `list_source` | `mo` | `mo`/`web`，或 `like`（客户端接口，配 `like_page_size` 调小单页） |
+退出码：`0` 正常；`1` 有失败（凭证失效 / 列表失败 / 空列表 / 单个账号异常 / 任意吧漏签）；`2` 配置错误；`3` 已有实例在运行（`flock` 锁）。
 
-`pace` 段控制所有间隔，都有默认值，一般不用动。
+## 测试
 
-## 两个坑（踩过才知道）
+```bash
+python3 -m unittest discover -s tests -v
+```
 
-**tbs 有两套，不通用。** 列表接口 `/mo/q/newmoindex` 返回的 tbs 不能用来签到，会得到 `errno=320022`；签到必须用 `/dc/common/tbs`（或登录接口）拿的那一套。本项目按场景分开取。
+108 项本地测试（含 H5 11 项），起内网 mock server，不联网、不用真实 Cookie。覆盖签名逐请求复算、脱敏、每日幂等与状态损坏、列表严格/宽松解析、串行签到、失败中止、已签三变体、空响应、未判定重放、H5 的 CUID 缺失/已签跳过/提交后复核/`h5_state` 幂等。
 
-**`error_code=0` 不等于签到成功。** 要看 `user_info.sign_bonus_point` 有没有经验；经验为 0 可能是限流。另外 `340011`（签得太快）和 `160002` 都是"已经签上了"，`300004`（加载数据失败）是服务端瞬时错误，重试通常能过。
+## 目录
 
-如果出口会让大响应中途截断（某些云机/代理），把 `list_source` 设成 `like`、`like_page_size` 调到 10–20：单页响应小到能完整回来。代码遇到截断会记一次诊断并跳过重试，不再对同一处断点连打三次。
+```
+sign.py                  主入口
+run_daily.py             带自愈的每日包装器
+panel.py                 可选 Web 面板
+config.example.json      配置模板
+tieba_sign/
+  cookies.py             Cookie 解析 + 请求头
+  http_client.py         urllib 客户端（重试/退避/gzip）
+  proto.py               客户端协议：签名、错误码分类、tbs 解析
+  signer.py              列表解析、抖动、签到、幂等、通知
+  h5.py                  H5 每日任务（page_sign）
+  logger.py              脱敏日志
+docs/
+  H5.md                  H5 成长值接口细节
+  CLI.md                 全量配置与命令参考
+  PROTOCOL.md            客户端协议（9.0 dex 反编译）
+tests/                   108 项回归测试
+deploy/                  systemd / cron
+```
 
-协议细节见 [`docs/PROTOCOL.md`](docs/PROTOCOL.md)。
+## 声明
 
-## 和 Tieba-Cloud-Sign 的区别
+`BDUSS` / `STOKEN` 等同明文密码，`config.json` 保持 600、不要进 git、不要贴日志。工具无法绕过验证码：遇到就停。频率调太快、多进程并行、频繁 `--once` 都会加重风控，后果自负，只建议签自己的账号。
 
-[Tieba-Cloud-Sign](https://github.com/MoeNetwork/Tieba-Cloud-Sign) 是 PHP + MySQL 的多用户 Web 平台，带插件生态。它解决的是"很多人、每个账号都要签到、还要有界面管"。
-
-这个项目解决的是"一台机器、几个账号、cron 跑完就完事"。没有数据库，没有多用户注册，面板是可选的附属品，删掉 `panel.py` 和 `panel/` 照样跑。
-
-如果你要的是平台，用那个；如果你只是想把签到塞进 crontab，这个更省事。
-
-## 免责
-
-仅用于自己账号的自动化签到。请自行控制频率，账号风险自负。
+MIT License。

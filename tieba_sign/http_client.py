@@ -92,7 +92,7 @@ class Client:
 
     @staticmethod
     def _decompress(raw, enc):
-        """解压；截断的压缩流解不开时退回原始字节（上层会判 JSON 失败）。"""
+        """解压；截断的压缩流增量解出已到达的部分，上层再做容错解析。"""
         try:
             if "gzip" in enc:
                 return gzip.decompress(raw)
@@ -102,6 +102,15 @@ class Client:
                 except zlib.error:
                     return zlib.decompress(raw, -zlib.MAX_WBITS)
         except Exception:
+            # 增量解压抢救截断流：能解多少是多少
+            for wbits in (31, -zlib.MAX_WBITS):
+                try:
+                    d = zlib.decompressobj(wbits)
+                    out = d.decompress(raw)
+                    if out:
+                        return out
+                except Exception:
+                    continue
             return raw
         return raw
 

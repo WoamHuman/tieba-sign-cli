@@ -4,7 +4,9 @@
 用法：
     python3 sign.py --check           # 只校验配置与凭证格式，不发请求
     python3 sign.py --dry-run         # 拉取列表但不提交签到，预演节奏
-    python3 sign.py                  # 正式运行
+    python3 sign.py                  # 正式运行（逐吧签到 + H5 每日任务 +5 成长值）
+    python3 sign.py --h5-only        # 只做 H5 每日任务，不逐吧签到
+    python3 sign.py --no-h5          # 只逐吧签到，跳过 H5 每日任务
     python3 sign.py --once            # 强制忽略当日 state（默认跳过已签的吧）
 
 凭证放在 config.json（权限 600），或用环境变量 TIEBA_CONFIG 指向别的配置文件。
@@ -19,8 +21,9 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from tieba_sign.cookies import CookieError, validate_account  # noqa: E402
+from tieba_sign.h5 import H5Daily  # noqa: E402
 from tieba_sign.logger import Logger  # noqa: E402
-from tieba_sign.signer import Signer, SignError  # noqa: E402
+from tieba_sign.signer import Signer, SignError, today_str  # noqa: E402
 
 DEFAULT_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -66,6 +69,9 @@ def check_accounts(cfg, log):
             continue
         log.info("accounts[%d] %s 凭证格式 OK（字段: %s）",
                  i, name, ",".join(sorted(cookie.keys())))
+        if "CUID" not in cookie:
+            log.warn("accounts[%d] %s 缺少 CUID：H5 每日任务跑不了（需 WebView 完整 Cookie）",
+                     i, name)
         ok += 1
     return ok
 
@@ -113,6 +119,8 @@ def main(argv=None):
     ap.add_argument("--check", action="store_true", help="只校验配置，不联网")
     ap.add_argument("--dry-run", action="store_true", help="拉列表但不提交签到")
     ap.add_argument("--once", action="store_true", help="忽略当日 state，重复签到（不建议）")
+    ap.add_argument("--h5-only", action="store_true", help="只做 H5 每日任务（+5 成长值），不逐吧签到")
+    ap.add_argument("--no-h5", action="store_true", help="跳过 H5 每日任务，只逐吧签到")
     ap.add_argument("--log-level", default=None)
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args(argv)
@@ -162,6 +170,9 @@ def main(argv=None):
         log.close()
         return 3
 
+    h5_results = []
+    s = {"ok": 0, "exp": 0, "skip": 0, "already": 0, "fail": 0,
+         "uncertain": 0, "abort": 0, "excluded": 0}
     try:
         try:
             signer = Signer(cfg, log, dry_run=args.dry_run, state_path=state_path)
@@ -186,18 +197,40 @@ def main(argv=None):
                 continue
             active.append((name, cookie))
 
-        log.info("待签账号 %d 个 | 协议 %s | 模式 %s",
-                 len(active), signer.protocol, "DRY-RUN" if args.dry_run else "正式")
+        log.info("待签账号 %d 个 | 协议 %s | 模式 %s%s",
+                 len(active), signer.protocol, "DRY-RUN" if args.dry_run else "正式",
+                 " | 仅 H5" if args.h5_only else (" | 跳过 H5" if args.no_h5 else " | 含 H5 每日任务"))
+        # H5 每日任务：与逐吧签到独立，+5 成长值/天。--no-h5 跳过。
+        h5 = None
+        h5_results = []
+        if not args.no_h5:
+            h5_state_file = cfg.get("h5_state_file", "h5_state.json")
+            if not os.path.isabs(h5_state_file):
+                h5_state_file = os.path.join(
+                    os.path.dirname(os.path.abspath(args.config)), h5_state_file)
+            h5 = H5Daily(signer.client, log, dry_run=args.dry_run,
+                         state_path=h5_state_file,
+                         today=today_str(cfg.get("utc_offset_hours", 8)))
+            if h5.state and h5.state.load_error:
+                log.warn("%s", h5.state.load_error)
         for i, (name, cookie) in enumerate(active):
             if i:
                 signer.pace.between_accounts(log)
-            try:
-                results.append(signer.run_account(name, cookie))
-            except Exception as e:
-                # 单个账号的意外异常不能带走其余账号
-                log.error("账号 %s 运行异常，继续下一个: %s", name, str(e)[:160])
+            if not args.h5_only:
+                try:
+                    results.append(signer.run_account(name, cookie))
+                except Exception as e:
+                    # 单个账号的意外异常不能带走其余账号
+                    log.error("账号 %s 运行异常，继续下一个: %s", name, str(e)[:160])
+                    results.append({"account": name, "ok": 0, "fail": 0, "exp": 0,
+                                    "error": "exception"})
+            else:
                 results.append({"account": name, "ok": 0, "fail": 0, "exp": 0,
-                                "error": "exception"})
+                                "error": None, "forum_skipped": True})
+            if h5 is not None:
+                # 逐吧签到凭证失效时 H5 大概率也失效，仍跑一次拿明确报错，
+                # 但不让它拖垮整轮：run() 内部已捕获全部异常。
+                h5_results.append(h5.run(name, cookie))
         if signer.state.save_error:
             log.error("%s（下次运行可能重复签到）", signer.state.save_error)
 
@@ -206,9 +239,9 @@ def main(argv=None):
         lines = [
             "贴吧签到报告%s" % (" [DRY-RUN]" if args.dry_run else ""),
             "协议 %s | 耗时 %.1f 分钟" % (signer.protocol, duration / 60),
-            "成功 %d（+%d 经验） / 已签跳过 %d / 今日已签 %d / 失败 %d / 未判定 %d / 中止 %d" %
+            "成功 %d（+%d 经验） / 已签跳过 %d / 今日已签 %d / 失败 %d / 未判定 %d / 中止 %d / 排除 %d" %
             (s["ok"], s["exp"], s["skip"], s["already"], s["fail"],
-             s["uncertain"], s["abort"]),
+             s["uncertain"], s["abort"], s.get("excluded", 0)),
         ]
         for r in results:
             err = r.get("error")
@@ -216,6 +249,19 @@ def main(argv=None):
             exp = (" +%d经验" % r["exp"]) if r.get("exp") else ""
             lines.append("- %s: 成功 %d, 失败 %d%s%s" %
                          (r["account"], r["ok"], r["fail"], exp, tail))
+        if h5_results:
+            h5_ok = sum(1 for h in h5_results if h.get("ok"))
+            h5_delta = sum(h.get("delta") or 0 for h in h5_results if h.get("ok"))
+            lines.append("H5 每日任务: %d/%d 成功（+%d 成长值）" %
+                         (h5_ok, len(h5_results), h5_delta))
+            for h in h5_results:
+                if h.get("ok"):
+                    lines.append("- H5 %s（%s）: %s +%d" %
+                                 (h["account"], h.get("uname", "?"),
+                                  h.get("result"), h.get("delta") or 0))
+                else:
+                    lines.append("- H5 %s: 失败 %s" %
+                                 (h["account"], h.get("error") or h.get("result")))
         summary = "\n".join(lines)
         # 结构化落盘，供 panel.py 展示（写失败不影响签到结果）
         last_run = {
@@ -228,6 +274,7 @@ def main(argv=None):
             "dry_run": bool(args.dry_run),
             "stats": dict(s),
             "accounts": results,
+            "h5": h5_results,
             "failures": signer.failures,
             "summary": lines,
         }
@@ -254,7 +301,8 @@ def main(argv=None):
     # 有 fail 或者有「无法判定」都算部分失败：全部 uncertain 时结果其实是
     # 一个都没确认签上，退出码不能是 0，否则 cron 会静默当成成功。
     partial_fail = (s["fail"] > 0 or s["uncertain"] > 0) and not args.dry_run
-    return 1 if (hard_fail or partial_fail) else 0
+    h5_fail = any(not h.get("ok") for h in h5_results) and not args.dry_run
+    return 1 if (hard_fail or partial_fail or h5_fail) else 0
 
 
 if __name__ == "__main__":

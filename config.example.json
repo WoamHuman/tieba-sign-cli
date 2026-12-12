@@ -19,6 +19,8 @@
       "cookie": "BDUSS=xxxx; STOKEN=yyyy"
     }
   ],
+  "exclude_forums": [],
+  "_exclude_forums说明": "排除名单：这些吧每次直接跳过，不发请求、不计失败。用于被封禁/黑名单的吧（硬失败 340006/340008/160004/1990055）。硬失败本身也不计入 max_fail_abort 的连续失败配额，不会打停整轮；但把它们写进这里，下次就彻底不再请求。run_daily.py 会在跑完后自动把新出现的硬失败吧加进来。",
   "pace": {
     "_说明": "所有间隔为秒的随机均匀抖动。默认值偏保守，宁慢勿快。",
     "sign_delay_min": 3.0,
@@ -36,21 +38,18 @@
     "batch_rest_max": 20.0
   },
   "list_source": "auto",
+  "_list_source说明": "auto=移动端一次拉全 → 失败先试分段拉取（like，小分页）→ 再回退网页版翻页；like=只走分段拉取；mobile=只走移动端；web=只走网页版。2026-11-25 起 auto 默认走分段兜底，因为移动端一次返回 179 个吧（十几 KB）会在 ~3226 字节处被出口截断。",
+  "like_page_size": 10,
+  "_like_page_size说明": "分段拉取每页几个吧，默认 10（约 1KB/页，落在 3226 字节截断阈值以下）。解析失败时自动减半到最小 5 再试同一页。调大容易被截断，调小会多打几页请求。",
   "timeout": 15,
   "log_level": "INFO",
   "log_file": "run.log",
   "state_file": "state.json",
+  "h5_state_file": "h5_state.json",
   "notify": {
     "_说明": "任意接受 JSON POST 的 webhook（Server酱 / 钉钉 / 飞书 / 企业微信 / 自建）。留空则不通知。字段名做了多平台兼容。",
     "enabled": true,
     "title": "贴吧签到报告",
     "webhook": ""
-  },
-  "panel": {
-    "enabled": true,
-    "host": "127.0.0.1",
-    "port": 8848,
-    "password": ""
-  },
-  "_panel说明": "可选 Web 面板。password 留空则首次启动生成随机密码并写回本文件；也可用环境变量 TIEBA_PANEL_PASSWORD。默认只监听 127.0.0.1。"
+  }
 }

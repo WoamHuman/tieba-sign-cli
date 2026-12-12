@@ -1,9 +1,10 @@
-__pycache__/
-*.pyc
 config.json
-state.json*
+config.json.bak*
+state.json
+state.json.lock
+h5_state.json
 last_run.json
 run.log
-panel_run.log
-*.zip
-.venv/
+cron.log
+__pycache__/
+*.pyc
