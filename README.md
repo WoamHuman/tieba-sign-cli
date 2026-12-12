@@ -1,10 +1,10 @@
 # tieba-sign
 
-一个用 Python 3.7+ 标准库写的贴吧签到脚本，带可选 Web 面板。
+一个用 Python 3.7+ 标准库写的贴吧签到脚本，带可选 Web 面板（未做打磨，实际上本人觉得纯cli挂服务器上就完事）。
 
-它每天处理两种奖励。逐吧签到走客户端 `/c/c/forum/sign`，带 `tiebaclient!!!` 签名，每个吧加多少经验由服务端返回（`sign_bonus_point`，客户端口径一般是 6 或 8）。H5 任务中心的「页面签到」走 `/mo/q/usergrowth/commitUGTaskInfo`，基础 5 成长值，连着签有额外加成，最高能到 15。吧的经验和账号成长值是两回事。
+每天处理两种奖励。逐吧签到走客户端 `/c/c/forum/sign`，带 `tiebaclient!!!` 签名，每个吧加多少经验由服务端返回（`sign_bonus_point`，客户端口径一般是 6 或 8）。H5 任务中心的「页面签到」走 `/mo/q/usergrowth/commitUGTaskInfo`，基础 5 成长值，有额外连签加成，最高 15。吧的经验与账号成长值是分别计算。
 
-## 跑起来
+## 怎么跑起来
 
 ```bash
 git clone https://github.com/WoamHuman/tieba-sign-cli.git
@@ -20,7 +20,7 @@ python3 sign.py             # 逐吧签到和 H5 任务都跑
 
 第一次建议三步都走一遍。`--dry-run` 不写当日状态。只跑一条线时，用 `--h5-only` 或 `--no-h5`。`state.json`、`h5_state.json` 和 `last_run.json` 会自动生成。
 
-### 取 Cookie
+### 如何取 Cookie
 
 登录贴吧后按 F12，打开 Network 并刷新，点一个 `tieba.baidu.com` 请求，在 Request Headers 里复制整条 `Cookie`，粘进 `cookie` 字段。
 
@@ -99,4 +99,4 @@ deploy/               定时任务示例
 
 ## 使用注意
 
-`BDUSS` 泄漏后别人能登录你的账号，按密码对待。`config.json` 不要提交进 git，Cookie 也不要贴进 issue 或聊天记录。脚本绕不过验证码，碰到了只能人工处理。把请求频率调得太高可能触发风控，账号后果自己承担。
+`BDUSS` 泄漏后别人能登录你的账号，按密码对待。`config.json` 不要提交进 git，Cookie 也不要贴进 issue 或聊天记录。脚本绕不过验证码，碰到了只能人工处理。把请求频率调得太高可能触发风控，本人已经尽量减慢签到速度并加随机抖动了，但是不敢保证账号安全。
